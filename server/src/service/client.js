@@ -5,12 +5,10 @@
  * 核心语义：稳定设备身份、_rticket 时间戳、x-ss-stub MD5、列表类接口免签、
  * 剧集详情缓存、风控/登录态退避重试。
  *
- * 两处关键架构：
+ * 关键架构：
  *  - 签名不走任何外部服务，而是本进程内 PureSign 纯代码计算
  *    （branch==1 时抖动 _rticket 规避，实测服务端返回 code=0）；
- *  - 搜索与分集详情均以 App 签名接口为主，官网数据源（WebSource）兜底：
- *    搜索 App 无结果或请求失败时回落官网搜索页，分集详情 App 失败时
- *    回落官网分集页。
+ *  - 搜索与分集详情均走 App 签名接口。官网网页数据源已失效，不再作为兜底。
  *
  * 同步 / 异步：纯解析/组装函数保持同步；所有发网络请求的函数写成 async
  * （返回 Promise），串行等待改用 await。
@@ -24,7 +22,6 @@ const Http = require('../util/http');
 const Device = require('../core/device');
 const Safeguards = require('../core/safeguards');
 const PureSign = require('../core/pure-sign');
-const WebSource = require('../service/web-source');
 const SeasonUtil = require('../util/season');
 
 // ==================== 配置装载 ====================
@@ -415,85 +412,6 @@ function parseSearchCell(cellObj) {
   return out;
 }
 
-/** 官网搜索结果转为与 parseSearchCell 相同的条目结构（未知字段留空）。 */
-function webSearchItems(web) {
-  const out = [];
-  for (const w of web) {
-    const row = Json.obj();
-    row.series_id = Json.optStr(w.series_id, '');
-    row.title = Json.optStr(w.series_title, '');
-    row.episode_cnt = Json.optLong(w.episode_cnt, 0);
-    row.score = '';
-    row.play_cnt = 0;
-    row.hot = '';
-    row.copyright = '';
-    row.cover = Json.optStr(w.cover, '');
-    row.tags = [];
-    row.abstract = strip(Json.optStr(w.series_intro, ''), 60);
-    row.vid = '';
-    row.duration = 0;
-    row.horiz_cover = '';
-    out.push(row);
-  }
-  return out;
-}
-
-/**
- * 官网分集结果转为与 parseEpisodeDetail 相同的结构。
- *
- * 官网没有演员表，但分集页内嵌 JSON 里有简介、标签与连载状态，这里透传；
- * 其余数值字段（播放量、追剧数）官网不提供，保留 0。
- * meta.degraded 标记来源为官网降级数据，调用方据此用短 TTL 缓存。
- */
-function webEpisodesToDetail(web) {
-  const sid = Json.optStr(web.series_id, '');
-  const eps = [];
-  for (const eObj of Json.optArr(web.episodes)) {
-    const e = Json.optObj(eObj);
-    if (e === null) continue;
-    const vid = Json.optStr(e.vid, '');
-    const row = Json.obj();
-    row.index = Json.optLong(e.vid_index, 0);
-    row.vid = vid;
-    row.title = Json.optStr(e.title, '');
-    row.duration = 0;
-    row.cover = Json.optStr(e.cover, '');
-    row.comment_count = 0;
-    row.digged_count = 0;
-    // 官网侧标注：该集是否落在网页版限免集数内（仅作展示，
-    // 播放取址已统一走 AppSource，不再据此探测官网直链）
-    row.web_available = e.web_available;
-    eps.push(row);
-  }
-  const meta = Json.obj();
-  meta.series_id = sid;
-  const title = Json.optStr(web.series_title, '');
-  meta.title = title === '' ? sid : title;
-  meta.abstract = Json.optStr(web.series_intro, '');
-  // 官网分集页 SSR 没有制作方字段，留空串以保持 meta 形状一致
-  meta.copyright = Json.optStr(web.copyright, '');
-  meta.episode_cnt = Json.optLong(web.total, eps.length);
-  const st = web.series_status;
-  meta.status = (st === 1 || st === '1') ? '完结' : ((st === 0 || st === '0') ? '连载中' : '');
-  meta.play_cnt = 0;
-  meta.followed_cnt = 0;
-  meta.create_time = 0;
-  meta.cover = Json.optStr(web.cover, '');
-  const tags = [];
-  for (const tObj of Json.optArr(web.tags)) {
-    const t = Json.optStr(tObj, '');
-    if (t !== '') tags.push(t);
-  }
-  meta.category = tags;
-  meta.tags = [];
-  meta.celebrities = [];
-  meta.degraded = true;
-  const out = Json.obj();
-  out.meta = meta;
-  out.episodes = eps;
-  return out;
-}
-
 /** 剧集详情请求体（image_shrink 为抓包中的固定值）。 */
 const IMAGE_SHRINK = 'W3siaW1hZ2VfdHlwZSI6MywiaW1hZ2Vfd2lkdGgiOjkwMCwic2hyaW5rX3R5cGUiOjN9LHsiaW1hZ2VfdHlwZSI6NCwiaW1hZ2Vfd2lkdGgiOjU0LCJzaHJpbmtfdHlwZSI6NH1d';
 
@@ -720,68 +638,41 @@ async function appSearchPage(query, limit, skipN) {
 /**
  * 搜索的一页（供「加载更多」续页）。
  *
- * 数据源优先级：App 签名搜索（字段全、有分页游标）-> 官网搜索页
- * （_ROUTER_DATA.searchList，服务端渲染、免签，一次返回全部命中、
- * 无后续页）。App 无结果或请求失败时回落官网；官网也无结果时，若 App
- * 是异常失败则把该异常抛给调用方，否则返回空页。
+ * 数据源：App 签名搜索（字段全、有分页游标）。请求失败（风控 / 网络 /
+ * 签名被拒）时把异常抛给调用方；无结果时返回空页。
  */
 async function searchPage(query, maxItemsArg, skip) {
   const limit = Math.max(1, Math.min(
     maxItemsArg > 0 ? maxItemsArg : Log.envInt('HG_SEARCH_MAX_ITEMS', 20), 40));
   const skipN = Math.max(0, skip);
 
-  // ---- App 签名搜索优先 ----
-  let appError = null;
-  try {
-    const appPage = await appSearchPage(query, limit, skipN);
-    if (appPage.items.length > 0) return appPage;
-  } catch (e) {
-    appError = e;
-    Log.warn('App 搜索失败，回落官网搜索 (' + query + ')：' + e.message);
-  }
-
-  // ---- 官网搜索兜底 ----
-  const ckWeb = Safeguards.cacheKey('websearch', query);
-  let webItems = null;
-  const cachedWeb = Safeguards.cacheGet(ckWeb);
-  if (Array.isArray(cachedWeb)) webItems = cachedWeb;
-  if (webItems === null) {
-    const web = await WebSource.search(query);
-    if (web.length > 0) {
-      webItems = webSearchItems(web);
-      Safeguards.cacheSet(ckWeb, webItems, 600);
-    }
-  }
-  if (webItems !== null && webItems.length > 0) {
-    // 官网一次返回全部命中（约 10 条），没有后续页
-    return Page.slice(webItems, skipN, limit, false);
-  }
-
-  // 两边都无结果：App 是异常失败就把异常抛给调用方，否则返回空页
-  if (appError !== null) throw appError;
+  const appPage = await appSearchPage(query, limit, skipN);
+  if (appPage.items.length > 0) return appPage;
   return Page.slice([], skipN, limit, false);
 }
 
 /**
  * App 详情接口「空 data」时的额外重试次数与间隔。
  *
- * 上游 preload/v1 对约 1/3 的请求返回 HTTP 200 + 空 data（风控软拦截，
- * 与签名无关、也不区分剧）。api() 的重试只处理抛异常的情况，空 data 走不到，
- * 所以在这里补一层：宁可多等 0.8 秒，也别直接回落成「无简介」的官网数据。
+ * 详情接口偶发返回 HTTP 200 + 空 data（瞬时软拦截，与签名无关）。api() 的
+ * 重试只处理抛异常的情况，空 data 走不到，所以在这里补一层：宁可多等 0.8 秒。
+ *
+ * 注意：接口路径是 `multi_video_detail/v1`（无 `preload`）。旧的
+ * `multi_video_detail/preload/v1` 已废弃，上游对它恒定返回 HTTP 200 + 0 字节
+ * 空 body（不区分剧、不带错误码），会让 App 链路对全部剧集失效。
  */
 const APP_DETAIL_RETRIES = 2;
 const APP_DETAIL_RETRY_DELAY_MS = 400;
 
-/** 正常详情缓存 6 小时；官网降级数据只存 10 分钟，便于尽快重试 App 链路。 */
+/** 详情缓存 6 小时。 */
 const EPISODE_CACHE_TTL_SEC = 21600;
-const EPISODE_DEGRADED_TTL_SEC = 600;
 
 /** 取 App 详情；空 data 时重试，成功返回解析结果，全部落空才抛错。 */
 async function fetchAppEpisodes(sid) {
   let last = null;
   for (let attempt = 0; attempt <= APP_DETAIL_RETRIES; attempt++) {
     if (attempt > 0) await Safeguards.sleep(APP_DETAIL_RETRY_DELAY_MS);
-    const j = await api('POST', '/novel/player/multi_video_detail/preload/v1',
+    const j = await api('POST', '/novel/player/multi_video_detail/v1',
       episodesBody(sid), null, 3, true);
     const data = Json.optObj(j.data);
     const entry = data === null ? null : Json.optObj(data[sid]);
@@ -793,7 +684,7 @@ async function fetchAppEpisodes(sid) {
   throw last;
 }
 
-/** 取单剧元信息 + 剧集列表（缓存 6 小时）。App 详情失败时回落官网分集页。 */
+/** 取单剧元信息 + 剧集列表（缓存 6 小时）。 */
 async function getEpisodes(seriesId) {
   const sid = String(seriesId);
   const ck = Safeguards.cacheKey('episodes', sid);
@@ -805,28 +696,7 @@ async function getEpisodes(seriesId) {
     Safeguards.cacheSet(ck, result, EPISODE_CACHE_TTL_SEC);
     return result;
   } catch (e) {
-    // App 详情失败（风控 / 网络 / 签名被拒）时回落官网分集页：
-    // 官网只有分集列表，富信息（演员、播放量）缺失，但至少分集可见。
-    // App 失败回落官网是常态（风控空响应等），此处不输出日志避免刷屏；
-    // 仅当官网链路同样失败、确实无法获取剧集信息时，才在下方汇总输出一行
-    // （合并 App 侧与官网侧两个原因，不再分别打印）。
-    let web = null;
-    let webErr = '';
-    try {
-      web = await WebSource.episodes(sid);
-    } catch (e2) {
-      webErr = e2 && e2.message ? e2.message : String(e2);
-    }
-    if (web !== null && web !== undefined) {
-      const result = webEpisodesToDetail(web);
-      // 降级数据只短存：给 App 链路一个尽快重试的机会，避免一次瞬时
-      // 空响应把「无简介」锁死 6 小时。
-      Safeguards.cacheSet(ck, result, EPISODE_DEGRADED_TTL_SEC);
-      return result;
-    }
-    Log.warn('App 与官网分集链路均失败，无法获取剧集信息 (' + sid + ')：'
-      + 'App - ' + e.message + '；官网 - '
-      + (webErr !== '' ? webErr : '未解析到分集数据'));
+    Log.warn('无法获取剧集信息 (' + sid + ')：' + e.message);
     throw e;
   }
 }
@@ -864,7 +734,7 @@ async function getEpisodesBatch(seriesIds, batchSizeArg) {
       const batch = pending.slice(i, Math.min(i + bs, pending.length));
       let j = null;
       try {
-        j = await api('POST', '/novel/player/multi_video_detail/preload/v1',
+        j = await api('POST', '/novel/player/multi_video_detail/v1',
           episodesBody(batch.join(',')), null, 3, true);
       } catch (e) {
         for (const sid of batch) {
@@ -1390,7 +1260,7 @@ function normalizeCopyright(s) {
 /**
  * 制作方是否视为一致。
  *
- * want 为空表示「当前剧制作方未知」（分享解析、单集播放、官网降级等入口），
+ * want 为空表示「当前剧制作方未知」（分享解析、单集播放等入口），
  * 此时不启用过滤，保留原有全部结果，避免关联剧集按钮直接失效。
  * want 非空时严格匹配：条目没给 copyright 也视为不一致而过滤。
  */
@@ -1539,7 +1409,6 @@ module.exports = {
   sessionHeaders,
   identity,
   parseEpisodeDetail,
-  webEpisodesToDetail,
   search,
   searchPage,
   getEpisodes,
