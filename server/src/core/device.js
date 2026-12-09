@@ -93,4 +93,4 @@ function rotateDeviceId(baseQuery, identity, rejectedId) {
   return id;
 }
 
-module.exports = { randomDeviceId, isValidId, ensureDeviceId, rotateDeviceId };
+module.exports = { ensureDeviceId, rotateDeviceId };

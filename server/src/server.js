@@ -132,14 +132,14 @@ class Server {
   /**
    * 签名后端状态（/health 与 /stats 用）。
    *
-   * 保持「数组 + ready 字段」的形状：签名恒由进程内 PureSign 纯代码计算，
-   * 因此只有一个恒就绪的条目。
+   * 保持「数组 + ready 字段」的形状：签名恒由进程内的 thl-sign 便携签名器
+   * 计算，因此只有一个恒就绪的条目。
    */
   static signBackends() {
     const m = Json.obj();
     m.url = 'local';
     m.ready = true;
-    m.probe = 'pure-sign';
+    m.probe = 'thl-sign';
     return [m];
   }
 

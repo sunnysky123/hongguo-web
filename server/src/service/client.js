@@ -6,7 +6,7 @@
  * 剧集详情缓存、风控/登录态退避重试。
  *
  * 关键架构：
- *  - 签名不走任何外部服务，而是本进程内 PureSign 纯代码计算
+ *  - 签名不走任何外部服务，而是本进程内 thl-sign 便携签名器计算
  *    （branch==1 时抖动 _rticket 规避，实测服务端返回 code=0）；
  *  - 搜索与分集详情均走 App 签名接口。官网网页数据源已失效，不再作为兜底。
  *
@@ -210,7 +210,7 @@ async function apiOnce(method, pathname, body, extraQuery, signed) {
   const data = built.data;
 
   if (signed) {
-    // 本地纯代码签名（PureSign，算法源自 jackotom/hongguo-drama）。
+    // 六头由进程内 thl-sign 便携签名器计算（PureSign.sign 转发）。
     // 注意 branch==1 的签名变体服务端不认（实测 110001），
     // 需抖动 _rticket 换一个 query 重签，最多 32 次。
     const khronos = Math.floor(Date.now() / 1000);
