@@ -180,4 +180,4 @@ class LruCache {
   }
 }
 
-module.exports = { sleep, sleepUnref, sleepSync, readFullySync, escapeRe, errMsg, LruCache };
+module.exports = { sleep, sleepUnref, sleepSync, readFullySync, errMsg, LruCache };

@@ -176,4 +176,4 @@ function store() {
   return INSTANCE;
 }
 
-module.exports = { KeyStore, Rec, store, KEYS_FILE };
+module.exports = { KeyStore, store, KEYS_FILE };
