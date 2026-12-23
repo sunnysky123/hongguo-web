@@ -170,7 +170,7 @@ const FILTER_STATUS = {};
 // ==================== 请求组装 ====================
 
 /** 组装完整 URL（含 base_query、设备身份、_rticket）。 */
-function buildUrl(pathname, extra, rticket) {
+function buildUrl(pathname, extra, rticket, host) {
   if (rticket === undefined || rticket === null) rticket = Date.now();
   const q = Object.assign({}, BASE_QUERY);
   if (extra !== null && extra !== undefined) Object.assign(q, extra);
@@ -180,7 +180,7 @@ function buildUrl(pathname, extra, rticket) {
   for (const [k, v] of Object.entries(q)) {
     parts.push(k + '=' + encodeURIComponent(String(v)));
   }
-  return 'https://' + HOST + pathname + '?' + parts.join('&');
+  return 'https://' + (host || HOST) + pathname + '?' + parts.join('&');
 }
 
 /** 构造基础请求头与请求体。 */
@@ -203,8 +203,8 @@ function buildHeaders(body) {
 }
 
 /** 单次 API 调用（不含重试）。 */
-async function apiOnce(method, pathname, body, extraQuery, signed) {
-  let url = buildUrl(pathname, extraQuery);
+async function apiOnce(method, pathname, body, extraQuery, signed, host) {
+  let url = buildUrl(pathname, extraQuery, undefined, host);
   const built = buildHeaders(body);
   const headers = built.headers;
   const data = built.data;
@@ -218,7 +218,7 @@ async function apiOnce(method, pathname, body, extraQuery, signed) {
     let guard = 0;
     while (PureSign.branchOf(url, data, khronos) === 1 && guard++ < 32) {
       rticket += 1;
-      url = buildUrl(pathname, extraQuery, rticket);
+      url = buildUrl(pathname, extraQuery, rticket, host);
     }
     if (guard >= 32) {
       Log.warn('签名分支抖动 32 次未避开 branch==1，按当前 URL 签名（可能被服务端拒绝）');
@@ -239,8 +239,17 @@ async function apiOnce(method, pathname, body, extraQuery, signed) {
   const text = res.text();
   let j;
   try {
+    if (text.trim() === '') {
+      const err = new Safeguards.UpstreamResponseError('上游返回空正文');
+      const diag = Json.obj();
+      diag.http_status = res.status;
+      diag.body_bytes = 0;
+      err.diagnostic = diag;
+      throw err;
+    }
     j = Json.parseObject(text);
   } catch (e) {
+    if (e instanceof Safeguards.UpstreamResponseError) throw e;
     const err = new Safeguards.UpstreamResponseError('上游未返回 JSON');
     const diag = Json.obj();
     diag.http_status = res.status;
@@ -253,14 +262,14 @@ async function apiOnce(method, pathname, body, extraQuery, signed) {
 }
 
 /** 带重试退避 + 登录态刷新的 API 调用。 */
-async function api(method, pathname, body, extraQuery, maxRetries, signed) {
+async function api(method, pathname, body, extraQuery, maxRetries, signed, host) {
   let last = null;
   let attempts = maxRetries;
   let deviceIdRetryUsed = false;
   for (let attempt = 0; attempt < attempts; attempt++) {
     const requestDeviceId = IDENTITY.deviceId;
     try {
-      return await apiOnce(method, pathname, body, extraQuery, signed);
+      return await apiOnce(method, pathname, body, extraQuery, signed, host);
     } catch (e) {
       if (e instanceof Safeguards.AuthExpiredError
           || e instanceof Safeguards.RiskControlError) {
@@ -412,25 +421,16 @@ function parseSearchCell(cellObj) {
   return out;
 }
 
-/** 剧集详情请求体（image_shrink 为抓包中的固定值）。 */
-const IMAGE_SHRINK = 'W3siaW1hZ2VfdHlwZSI6MywiaW1hZ2Vfd2lkdGgiOjkwMCwic2hyaW5rX3R5cGUiOjN9LHsiaW1hZ2VfdHlwZSI6NCwiaW1hZ2Vfd2lkdGgiOjU0LCJzaHJpbmtfdHlwZSI6NH1d';
-
-function episodesBody(seriesId) {
-  const biz = Json.obj();
-  biz.detail_page_version = 0;
-  biz.disable_digg_stat = false;
-  biz.image_shrink_datas_str = IMAGE_SHRINK;
-  biz.need_all_video_definition = false;
-  biz.need_mp4_align = false;
-  biz.screen_width_px = '900';
-  biz.source = 7;
-  biz.use_os_player = false;
-  biz.use_server_dns = false;
-
+/** 单剧详情请求体，协议对齐 THLRedGuo 的 video_detail/v1。 */
+function episodesBody(seriesId, contentType) {
   const out = Json.obj();
-  out.biz_param = biz;
-  out.dr_scene = 'preload';
   out.series_id = String(seriesId);
+  if (contentType > 0) out.content_type = contentType;
+  out.biz_param = {
+    video_id_type: 1,
+    source: 5,
+    detail_page_version: 0,
+  };
   return out;
 }
 
@@ -657,31 +657,68 @@ async function searchPage(query, maxItemsArg, skip) {
  * 详情接口偶发返回 HTTP 200 + 空 data（瞬时软拦截，与签名无关）。api() 的
  * 重试只处理抛异常的情况，空 data 走不到，所以在这里补一层：宁可多等 0.8 秒。
  *
- * 注意：接口路径是 `multi_video_detail/v1`（无 `preload`）。旧的
- * `multi_video_detail/preload/v1` 已废弃，上游对它恒定返回 HTTP 200 + 0 字节
- * 空 body（不区分剧、不带错误码），会让 App 链路对全部剧集失效。
+ * 实测 multi_video_detail/v1 会对多部剧返回 HTTP 200 + 空 body。现改用
+ * video_detail/v1，并按 THLRedGuo aa010245 的恢复策略尝试四个上游域名；
+ * 空响应先换域名，全部落空后仅重试一轮，避免重复打满上游。
+ * 非零业务码按参考实现追加一次 content_type=1002 请求。
  */
-const APP_DETAIL_RETRIES = 2;
+const APP_DETAIL_RETRIES = 1;
 const APP_DETAIL_RETRY_DELAY_MS = 400;
+const APP_DETAIL_PATH = '/novel/player/video_detail/v1/';
+const APP_DETAIL_HOSTS = [
+  'reading.snssdk.com',
+  'api5-normal-sinfonlineb.fqnovel.com',
+  'api5-normal-sinfonlinea.fqnovel.com',
+  'api5-normal.fqnovel.com',
+];
 
 /** 详情缓存 6 小时。 */
 const EPISODE_CACHE_TTL_SEC = 21600;
+
+/** 按顺序尝试详情域名；业务响应无需回退，网络/空响应才切换。 */
+async function requestAppDetail(sid, contentType) {
+  let last = null;
+  for (const host of APP_DETAIL_HOSTS) {
+    try {
+      return await api('POST', APP_DETAIL_PATH,
+        episodesBody(sid, contentType), null, 1, true, host);
+    } catch (e) {
+      last = e;
+      if (!(e instanceof Safeguards.UpstreamResponseError)) throw e;
+    }
+  }
+  throw last === null ? new Error('App 未返回剧集列表') : last;
+}
 
 /** 取 App 详情；空 data 时重试，成功返回解析结果，全部落空才抛错。 */
 async function fetchAppEpisodes(sid) {
   let last = null;
   for (let attempt = 0; attempt <= APP_DETAIL_RETRIES; attempt++) {
     if (attempt > 0) await Safeguards.sleep(APP_DETAIL_RETRY_DELAY_MS);
-    const j = await api('POST', '/novel/player/multi_video_detail/v1',
-      episodesBody(sid), null, 3, true);
-    const data = Json.optObj(j.data);
-    const entry = data === null ? null : Json.optObj(data[sid]);
-    const vd = entry === null ? null : Json.optObj(entry.video_data);
-    const result = parseEpisodeDetail(sid, vd);
-    if (result.episodes.length > 0) return result;
-    last = new Error('App 未返回剧集列表（空 data，疑似风控）');
+    let responseError = null;
+    try {
+      let j = await requestAppDetail(sid, 0);
+      let data = Json.optObj(j.data);
+      let vd = data === null ? null : Json.optObj(data.video_data);
+      let result = parseEpisodeDetail(sid, vd);
+      if (result.episodes.length > 0) return result;
+      if (Json.optInt(j.code, 0) !== 0) {
+        j = await requestAppDetail(sid, 1002);
+        data = Json.optObj(j.data);
+        vd = data === null ? null : Json.optObj(data.video_data);
+        result = parseEpisodeDetail(sid, vd);
+        if (result.episodes.length > 0) return result;
+      }
+      last = new Error('App 未返回剧集列表（空 data，code='
+        + Json.optInt(j.code, 0) + '）');
+    } catch (e) {
+      last = e;
+      if (!(e instanceof Safeguards.UpstreamResponseError)) throw e;
+      responseError = e;
+    }
+    if (responseError === null && last !== null) throw last;
   }
-  throw last;
+  throw last === null ? new Error('App 未返回剧集列表') : last;
 }
 
 /** 取单剧元信息 + 剧集列表（缓存 6 小时）。 */
@@ -709,7 +746,8 @@ async function getEpisodesBatch(seriesIds, batchSizeArg) {
     const sid = s === null || s === undefined ? '' : String(s).trim();
     if (sid !== '' && !seen.has(sid)) { seen.add(sid); ids.push(sid); }
   }
-  const bs = Math.max(1, Math.min(batchSizeArg > 0 ? batchSizeArg : 20, 20));
+  // 单剧详情协议没有 batch_size；保留参数以兼容现有调用方。
+  void batchSizeArg;
   const out = Json.obj();
   const failed = [];
   const todo = [];
@@ -723,48 +761,18 @@ async function getEpisodesBatch(seriesIds, batchSizeArg) {
     }
   }
 
-  // 批量接口同样会被风控软拦截（HTTP 200 + 缺该 sid 的 video_data）。
-  // 空结果的 sid 进入下一轮重试，而不是直接记 failed —— 否则卡片列表里
-  // 这部剧的简介/标签会一直空着。
-  let pending = todo;
-  for (let round = 0; round <= APP_DETAIL_RETRIES && pending.length > 0; round++) {
-    if (round > 0) await Safeguards.sleep(APP_DETAIL_RETRY_DELAY_MS);
-    const next = [];
-    for (let i = 0; i < pending.length; i += bs) {
-      const batch = pending.slice(i, Math.min(i + bs, pending.length));
-      let j = null;
-      try {
-        j = await api('POST', '/novel/player/multi_video_detail/v1',
-          episodesBody(batch.join(',')), null, 3, true);
-      } catch (e) {
-        for (const sid of batch) {
-          const f = Json.obj();
-          f.series_id = sid;
-          f.error = String(e && e.message !== undefined ? e.message : e);
-          failed.push(f);
-        }
-        continue;
-      }
-      const data = Json.optObj(j.data);
-      for (const sid of batch) {
-        const entry = data === null ? null : Json.optObj(data[sid]);
-        const vd = entry === null ? null : Json.optObj(entry.video_data);
-        if (vd === null || Object.keys(vd).length === 0) {
-          next.push(sid);
-          continue;
-        }
-        const parsed = parseEpisodeDetail(sid, vd);
-        Safeguards.cacheSet(Safeguards.cacheKey('episodes', sid), parsed, EPISODE_CACHE_TTL_SEC);
-        out[sid] = parsed.meta;
-      }
+  // video_detail/v1 只接受单剧 ID，因此串行复用单剧详情链路。
+  for (const sid of todo) {
+    try {
+      const parsed = await fetchAppEpisodes(sid);
+      Safeguards.cacheSet(Safeguards.cacheKey('episodes', sid), parsed, EPISODE_CACHE_TTL_SEC);
+      out[sid] = parsed.meta;
+    } catch (e) {
+      const f = Json.obj();
+      f.series_id = sid;
+      f.error = String(e && e.message !== undefined ? e.message : e);
+      failed.push(f);
     }
-    pending = next;
-  }
-  for (const sid of pending) {
-    const f = Json.obj();
-    f.series_id = sid;
-    f.error = 'empty detail';
-    failed.push(f);
   }
   return [out, failed];
 }
