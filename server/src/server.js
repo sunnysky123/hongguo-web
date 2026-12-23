@@ -17,16 +17,26 @@ const Safeguards = require('./core/safeguards');
 const Client = require('./service/client');
 const ShareLink = require('./service/share-link');
 const Download = require('./service/download');
+const Transcode = require('./service/transcode');
 const Res = require('./service/res');
 const Stream = require('./service/stream');
+const AppSource = require('./service/app-source');
 const Guard = require('./service/upstream-guard');
 const Http = require('./util/http');
 const Json = require('./util/json');
 const Config = require('./util/config');
 const Log = require('./util/log');
-const { LruCache } = require('./util/common');
+const { LruCache, errMsg } = require('./util/common');
 
 /** 免鉴权路径。 */
+// 最近 /stream 请求的环形缓冲：平板上的 node stdout 读不到，只能靠 /health 取证。
+const RECENT_STREAMS = [];
+
+/** 客户端事件（开播/切集/重试/失败层）环形缓冲：远程看「用户实际经历」的因果链。 */
+const CLIENT_EVENTS = [];
+const CLIENT_EVENTS_MAX = 40;
+const RECENT_MAX = 20;
+
 const EXEMPT = new Set(['/', '/ui', '/img', '/favicon.ico', '/health', '/api-key']);
 
 /** 触发空闲清理的桶数量阈值：HG_RATE_BUCKETS_MAX，默认 4096。 */
@@ -135,6 +145,31 @@ class Server {
    * 保持「数组 + ready 字段」的形状：签名恒由进程内 PureSign 纯代码计算，
    * 因此只有一个恒就绪的条目。
    */
+  /**
+   * 播放链路诊断：熔断/探测位与播放身份轮换进度（/health 用）。
+   *
+   * 取流失败的典型症状是「App 接口返回空响应」，服务端会按身份熔断并轮换；
+   * 这两个状态是判断「是否真的发生过自动换身份自愈」的唯一可远程读取的证据。
+   */
+  static playbackState() {
+    const m = Json.obj();
+    try {
+      const st = Guard.state();
+      m.circuit_open = st.open;
+      m.circuit = st;
+    } catch (e) {
+      m.circuit_error = errMsg(e);
+    }
+    try {
+      m.identity = AppSource.identityState();
+      // 最近取流记录：判断「UI 是否真的自动切到了下一集」的唯一远程证据。
+      m.recent_streams = RECENT_STREAMS.slice(-12).reverse();
+    } catch (e) {
+      m.identity_error = errMsg(e);
+    }
+    return m;
+  }
+
   static signBackends() {
     const m = Json.obj();
     m.url = 'local';
@@ -287,7 +322,32 @@ class Server {
       m.ok = true;
       m.uptime_s = Math.floor((Date.now() - this.startTime) / 1000);
       m.sign_backends = Server.signBackends();
+      m.playback = Server.playbackState();
+      m.client_events = CLIENT_EVENTS.slice(-20).reverse();
       m.api_host = Client.HOST;
+      Res.json(req, res, 200, m);
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/client-event') {
+      const payload = await readJson(req);
+      const name = Json.optStr(payload.name, '');
+      if (name === '') {
+        Res.fail(req, res, 400, 'name 不能为空');
+        return;
+      }
+      const ev = Json.obj();
+      ev.at = Date.now();
+      ev.name = name.slice(0, 60);
+      try {
+        ev.data = JSON.stringify(payload.data === undefined ? null : payload.data).slice(0, 400);
+      } catch (e) {
+        ev.data = '';
+      }
+      CLIENT_EVENTS.push(ev);
+      if (CLIENT_EVENTS.length > CLIENT_EVENTS_MAX) CLIENT_EVENTS.shift();
+      const m = Json.obj();
+      m.ok = true;
       Res.json(req, res, 200, m);
       return;
     }
@@ -367,10 +427,12 @@ class Server {
       const m = Json.obj();
       m.board = board;
       m.name = Client.RANK_NAMES[board];
+      // refresh=true（下拉刷新）：绕过榜单缓存并重置累积代次，从上游拉最新榜
+      const refresh = q.refresh === 'true' || q.no_cache === 'true';
       if (offset > 0) {
-        pagedBody(m, await Client.rankPage(board, limit, offset));
+        pagedBody(m, await Client.rankPage(board, limit, offset, refresh));
       } else {
-        m.items = await Client.rank(board, limit);
+        m.items = await Client.rank(board, limit, refresh);
       }
       Res.json(req, res, 200, m);
       return;
@@ -590,12 +652,70 @@ class Server {
         Res.fail(req, res, 400, '需 vid');
         return;
       }
-      const state = await Stream.prewarm(vid, q.quality !== undefined ? q.quality : 'best');
+      const state = await Stream.prewarm(vid, q.quality !== undefined ? q.quality : 'best',
+        q.native === '1' ? { allowBvc2: true, sourceOriginal: true } : undefined);
       const m = Json.obj();
       m.ok = true;
       m.vid = vid;
       m.state = state;
       Res.json(req, res, 200, m);
+      return;
+    }
+
+    // ---- BVC2 转码（VVC → H.264，需环境有 ffmpeg，见 service/transcode.js）----
+    // 前端在 /video_url 诊断出 bytevc2 后走这里：先 start（服务端后台
+    // ensureDecrypted，BVC2-only 时内部自动转码），再轮询 status，
+    // done 后正常走 /stream 播放——对 <video> 而言就是普通 H.264。
+    const TRANSCODE_JOBS = (this.constructor.TRANSCODE_JOBS !== undefined)
+      ? this.constructor.TRANSCODE_JOBS
+      : (this.constructor.TRANSCODE_JOBS = new Map());
+
+    if (method === 'POST' && pathname === '/transcode/start') {
+      const payload = await readJson(req);
+      const vid = Json.optStr(payload.vid, '');
+      if (vid === '') {
+        Res.fail(req, res, 400, '缺少 vid');
+        return;
+      }
+      if (!Transcode.available()) {
+        Res.fail(req, res, 503, '本环境没有可用的 ffmpeg，无法自动转码', 'code', 'NO_FFMPEG');
+        return;
+      }
+      let job = TRANSCODE_JOBS.get(vid);
+      if (job === undefined || job.state === 'failed') {
+        job = { state: 'transcoding', error: null, at: Date.now() };
+        TRANSCODE_JOBS.set(vid, job);
+        Stream.ensureDecrypted(vid, 'best', {})
+          .then(() => { job.state = 'done'; job.at = Date.now(); })
+          .catch((e) => {
+            job.state = 'failed';
+            job.error = (e !== null && e !== undefined) ? errMsg(e) : '未知错误';
+            Log.warn('BVC2 转码任务失败 ' + vid + '：' + job.error);
+          });
+      }
+      Res.json(req, res, 200, { ok: true, vid, state: job.state });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/transcode/status') {
+      const vid = q.vid;
+      if (vid === undefined || vid === null || vid === '') {
+        Res.fail(req, res, 400, '缺少 vid');
+        return;
+      }
+      const hit = Stream.cachedPath(vid, 'best');
+      if (hit !== null && !Stream.isBvc2File(hit)) {
+        Res.json(req, res, 200, { vid, state: 'done' });
+        return;
+      }
+      const job = TRANSCODE_JOBS.get(vid);
+      if (job !== undefined) {
+        const m = { vid, state: job.state };
+        if (job.error !== null) m.error = job.error;
+        Res.json(req, res, 200, m);
+        return;
+      }
+      Res.json(req, res, 200, { vid, state: 'idle' });
       return;
     }
 
@@ -782,6 +902,18 @@ class Server {
   async handleStream(req, res, q) {
     let vid = q.vid;
     let filename = null;
+    const rec = Json.obj();
+    rec.at = Date.now();
+    rec.series = q.series_id !== undefined ? String(q.series_id) : '';
+    rec.ep = q.ep !== undefined ? String(q.ep) : '';
+    rec.vid = vid !== undefined && vid !== null ? String(vid) : '';
+    rec.quality = q.quality !== undefined ? String(q.quality) : 'best';
+    rec.native = q.native === '1';
+    rec.norotate = q.norotate === '1';
+    rec.ok = null;
+    rec.err = '';
+    RECENT_STREAMS.push(rec);
+    if (RECENT_STREAMS.length > RECENT_MAX) RECENT_STREAMS.shift();
 
     if (vid === undefined || vid === null || vid === '') {
       const sid = q.series_id;
@@ -806,6 +938,7 @@ class Server {
         return;
       }
       vid = targetVid;
+      rec.vid = String(vid);
       title = Json.optStr((Json.optObj(meta.meta) || {}).title, '');
       filename = Client.sanitize(title) + '_第'
         + String(idx).padStart(3, '0') + '集.mp4';
@@ -814,10 +947,19 @@ class Server {
     const quality = q.quality !== undefined ? q.quality : 'best';
     let file;
     try {
-      file = await Stream.ensureDecrypted(vid, quality);
+      // Native libmpv handles VVC directly. Use a separate original-source cache
+      // and allow ByteVC2 without entering the browser's transcode fallback.
+      const sOpts = {};
+      if (q.native === '1') { sOpts.allowBvc2 = true; sOpts.sourceOriginal = true; }
+      // 诊断对照实验：norotate=1 时坚持同一播放身份，用来复现上游空响应。
+      if (q.norotate === '1') sOpts.noRotate = true;
+      file = await Stream.ensureDecrypted(vid, quality,
+        Object.keys(sOpts).length > 0 ? sOpts : undefined);
     } catch (e) {
       // 只有 BVC2 片源：浏览器解不了，但能下载。用 415 + 错误码把结论
       // 交给前端，让它给出「下载后本地播放」的引导，而不是笼统的 500。
+      rec.ok = false;
+      rec.err = String((e && e.code ? e.code + ' ' : '') + (e && e.message ? e.message : e)).slice(0, 200);
       if (e !== null && e !== undefined && e.code === 'BVC2_ONLY') {
         Res.fail(req, res, 415, e.message, 'code', 'BVC2_ONLY');
         return;
@@ -825,6 +967,7 @@ class Server {
       throw e;
     }
     if (filename === null) filename = vid + '.mp4';
+    rec.ok = true;
     await Res.streamFile(req, res, file, vid, filename);
   }
 }

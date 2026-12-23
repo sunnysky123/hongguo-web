@@ -110,6 +110,9 @@ RANK_NAMES.hot = '漫剧热播榜';
 RANK_NAMES.new = '漫剧新剧榜';
 
 const COMIC_RANK_CELL = '7470092475068071998';
+// 榜单累积缓存的代次：下拉刷新(refresh=true)时 +1，新累积列表落到新 key，
+// 旧代次条目等 TTL 自然过期（缓存无删除接口，代次切换即失效）。
+let rankAccGen = 0;
 
 /** genre -> [req_scene, genre] */
 const GENRES = {};
@@ -539,39 +542,42 @@ async function search(query, maxItemsArg) {
  * 上游无结果时返回空页；请求彻底失败（风控 / 网络 / 签名被拒）时抛错，
  * 由调用方决定兜底。
  */
-async function appSearchPage(query, limit, skipN) {
-  // 游标状态可复用：同一关键词的续页从头重抓上游，靠这里的缓存兜住重复请求
-  const ck = Safeguards.cacheKey('searchp', query, limit, skipN);
-  const cached = Safeguards.cacheGet(ck);
-  if (Array.isArray(cached)) {
-    if (cached.length === 3 && Array.isArray(cached[0])) {
-      return new Page(cached[0], cached[1] === true,
-        Json.optInt(cached[2], skipN));
-    }
+/**
+ * 查询松弛候选：上游对部分词（实测「霸道总裁」「霸总」及任何含这两个
+ * 子串的查询）整批扣回不发放——data 全空、passback 越重试越大，重试拿不回。
+ * 只能换等价变体查询。确定性顺序：紧凑形式 → 去首字 → 去尾字 →
+ * 去前两字 → 去后两字 → 倒序/半词反转，最多 6 个候选。
+ */
+function searchRelaxCandidates(query) {
+  const q = String(query).replace(/\s+/g, '');
+  const out = [];
+  const push = (s) => {
+    if (typeof s === 'string' && s.length >= 2 && s !== query && !out.includes(s)) out.push(s);
+  };
+  if (q !== query) push(q);
+  const n = q.length;
+  for (const i of [1, 2]) {
+    if (n - i >= 2) push(q.slice(i));
+    if (n - i >= 2) push(q.slice(0, n - i));
   }
+  if (n === 4) push(q.slice(2) + q.slice(0, 2));
+  else if (n >= 2) push(q.split('').reverse().join(''));
+  return out.slice(0, 6);
+}
 
-  const results = [];
-  const seen = new Set();
-  let offset = 0;
-  let passback = '';
-  let searchId = '';
-  let hasMore = false;
-
-  // 续页要跳过前 skipN 条，只能从头多抓。为免每点一次「加载更多」就
-  // 把上游从头翻一遍，这里把已累积的结果与上游游标按关键词缓存起来，
-  // 后续续页从上次位置接着抓。缓存仅 10 分钟，避免结果集明显变化后仍给旧数据。
-  const ckAll = Safeguards.cacheKey('searchacc', query);
-  const cachedAcc = Safeguards.cacheGet(ckAll);
-  if (Array.isArray(cachedAcc)) {
-    if (cachedAcc.length === 6) {
-      for (const x of (Array.isArray(cachedAcc[0]) ? cachedAcc[0] : [])) results.push(x);
-      for (const o of (Array.isArray(cachedAcc[1]) ? cachedAcc[1] : [])) seen.add(String(o));
-      offset = Json.optInt(cachedAcc[2], 0);
-      passback = Json.optStr(cachedAcc[3], '');
-      searchId = Json.optStr(cachedAcc[4], '');
-      hasMore = cachedAcc[5] === true;
-    }
-  }
+/**
+ * 搜索抓取核心：按综合 tab 分页循环翻页，直到 has_more=false 或达到
+ * 60 页安全上限。state 允许跨调用复用游标（续页续抓）。
+ * 返回累积状态；firstPageCells 记录首页原始格数，供整批扣回检测。
+ */
+async function appSearchCore(query, limit, skipN, state) {
+  const results = state.results;
+  const seen = state.seen;
+  let offset = state.offset;
+  let passback = state.passback;
+  let searchId = state.searchId;
+  let hasMore = state.hasMore;
+  let firstPageCells = 0;
 
   // 连续翻上游直到攒够要交付的那一页（skip 之后的 limit 条）
   const want = skipN + limit;
@@ -605,6 +611,7 @@ async function appSearchPage(query, limit, skipN) {
     const tab = Json.optObj(tabs[0]);
     if (tab === null) { hasMore = false; break; }
     const data = Json.optArr(tab.data);
+    if (page === 0) firstPageCells = data.length;
     for (const cell of data) {
       const item = parseSearchCell(cell);
       if (item === null) continue;
@@ -625,12 +632,57 @@ async function appSearchPage(query, limit, skipN) {
     if (adv <= offset) hasMore = false;   // 游标原地不动 => 无后续
     offset = adv;
   }
+  return { results, seen, offset, passback, searchId, hasMore, firstPageCells };
+}
+
+async function appSearchPage(query, limit, skipN) {
+  // 游标状态可复用：同一关键词的续页从头重抓上游，靠这里的缓存兜住重复请求
+  const ck = Safeguards.cacheKey('searchp', query, limit, skipN);
+  const cached = Safeguards.cacheGet(ck);
+  if (Array.isArray(cached)) {
+    if (cached.length === 3 && Array.isArray(cached[0])) {
+      return new Page(cached[0], cached[1] === true,
+        Json.optInt(cached[2], skipN));
+    }
+  }
+
+  const state = { results: [], seen: new Set(), offset: 0, passback: '', searchId: '', hasMore: false };
+
+  // 续页要跳过前 skipN 条，只能从头多抓。为免每点一次「加载更多」就
+  // 把上游从头翻一遍，这里把已累积的结果与上游游标按关键词缓存起来，
+  // 后续续页从上次位置接着抓。缓存仅 10 分钟，避免结果集明显变化后仍给旧数据。
+  const ckAll = Safeguards.cacheKey('searchacc', query);
+  const cachedAcc = Safeguards.cacheGet(ckAll);
+  if (Array.isArray(cachedAcc)) {
+    if (cachedAcc.length === 6) {
+      for (const x of (Array.isArray(cachedAcc[0]) ? cachedAcc[0] : [])) state.results.push(x);
+      for (const o of (Array.isArray(cachedAcc[1]) ? cachedAcc[1] : [])) state.seen.add(String(o));
+      state.offset = Json.optInt(cachedAcc[2], 0);
+      state.passback = Json.optStr(cachedAcc[3], '');
+      state.searchId = Json.optStr(cachedAcc[4], '');
+      state.hasMore = cachedAcc[5] === true;
+    }
+  }
+
+  let core = await appSearchCore(query, limit, skipN, state);
+
+  // 上游对部分词整批扣回（首页 data 全空且一条也解析不出，重试拿不回）。
+  // 用松弛变体兜底：取第一个有结果的候选，并把游标状态记回原查询的缓存，
+  // 保证同一关键词的「加载更多」续页走同一变体、游标一致。
+  if (core.results.length === 0 && core.firstPageCells === 0 && state.offset === 0) {
+    for (const cand of searchRelaxCandidates(query)) {
+      const alt = await appSearchCore(cand, limit, skipN, {
+        results: [], seen: new Set(), offset: 0, passback: '', searchId: '', hasMore: false,
+      });
+      if (alt.results.length > 0) { core = alt; break; }
+    }
+  }
 
   Safeguards.cacheSet(ckAll, [
-    results.slice(), Array.from(seen), offset, passback, searchId, hasMore], 600);
+    core.results.slice(), Array.from(core.seen), core.offset, core.passback, core.searchId, core.hasMore], 600);
 
   // 丢掉前 skipN 条，只交付之后的那一页（切片逻辑见 Page.slice）
-  const page = Page.slice(results, skipN, limit, hasMore);
+  const page = Page.slice(core.results, skipN, limit, core.hasMore);
   Safeguards.cacheSet(ck, [page.items, page.hasMore, page.nextSkip], 600);
   return page;
 }
@@ -770,8 +822,8 @@ async function getEpisodesBatch(seriesIds, batchSizeArg) {
 }
 
 /** 取漫剧榜单。board: recommend / hot / new。 */
-async function rank(board, limit) {
-  const p = await rankPage(board, limit, 0);
+async function rank(board, limit, refresh = false) {
+  const p = await rankPage(board, limit, 0, refresh);
   return p.items;
 }
 
@@ -806,16 +858,19 @@ class RankPage {
  * 上游从头翻一遍，累积结果与去重集合按榜单缓存 10 分钟，后续续页从上次
  * 位置接着抓。
  */
-async function rankPage(board, limit, offsetArg) {
+async function rankPage(board, limit, offsetArg, refresh = false) {
+  if (refresh) rankAccGen += 1; // 下拉刷新：换累积代次，从上游重拉全榜
   const limit1 = Math.max(1, Math.min(limit <= 0 ? 30 : limit, 100));
   const skipN = Math.max(0, offsetArg);
   // 分页视图按 skip 缓存，避免相邻页互相覆盖
   const ck = Safeguards.cacheKey('rankp', board, limit1, skipN);
-  const cached = Safeguards.cacheGet(ck);
-  if (Array.isArray(cached)) {
-    if (cached.length === 3 && Array.isArray(cached[0])) {
-      return new RankPage(cached[0], cached[1] === true,
-        Json.optInt(cached[2], skipN));
+  if (!refresh) {
+    const cached = Safeguards.cacheGet(ck);
+    if (Array.isArray(cached)) {
+      if (cached.length === 3 && Array.isArray(cached[0])) {
+        return new RankPage(cached[0], cached[1] === true,
+          Json.optInt(cached[2], skipN));
+      }
     }
   }
 
@@ -823,7 +878,7 @@ async function rankPage(board, limit, offsetArg) {
   const want = skipN + limit1;
 
   // 累积态：[已抓到的行, 已展示 id, 上游是否还有后续]
-  const ckAcc = Safeguards.cacheKey('rankacc', board);
+  const ckAcc = Safeguards.cacheKey('rankacc', board, String(rankAccGen));
   const results = [];
   const seen = new Set();
   let hasMore = true;
@@ -905,7 +960,7 @@ async function rankPage(board, limit, offsetArg) {
   const out = results.slice(skipN, skipN + limit1);
   const more = hasMore && out.length >= limit1;
   const next = skipN + out.length;
-  Safeguards.cacheSet(ck, [out, more, next], 1800);
+  Safeguards.cacheSet(ck, [out, more, next], 600);
   return new RankPage(out, more, next);
 }
 

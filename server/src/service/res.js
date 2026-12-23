@@ -75,7 +75,7 @@ const FAVICON_SVG =
 /** 判断是否前端静态资源路径。 */
 function isStaticPath(pathname) {
   if (pathname === '/' || pathname === '/ui' || pathname === '/ui/') return true;
-  return /\.(html|js|mjs|css|svg|png|jpg|jpeg|gif|ico|webp|woff2?|ttf|map)$/i.test(pathname);
+  return /\.(html|js|mjs|css|svg|png|jpg|jpeg|gif|ico|webp|woff2?|ttf|map|json)$/i.test(pathname);
 }
 
 /** 静态文件服务（含 SPA 回退与目录穿越防护）。 */
