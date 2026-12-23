@@ -3,8 +3,8 @@
  * 跨平台启动器：直接拉起本地 API 服务。
  *
  * 整条链路只需要 Node.js 运行时，不需要任何外部组件 —— 签名由本进程内的
- * PureSign 纯代码计算（见 server/src/core/pure-sign.js），播放解密由 Stream
- * 离线完成。
+ * 便携签名器计算（core/thl-sign.js，入口 core/pure-sign.js），播放解密由
+ * Stream 离线完成。
  *
  * 用法：
  *   node server/src/main.js                        # 启动服务（默认 127.0.0.1:8000）
@@ -266,7 +266,7 @@ function printConfig() {
   console.log('    version       : ' + Config.version());
   console.log('    api.host       : ' + Config.str('api.host', '127.0.0.1'));
   console.log('    api.port       : ' + Config.num('api.port', 8000));
-  console.log('    签名方式       : ' + '本地纯代码签名（PureSign，内置）');
+  console.log('    签名方式       : ' + '进程内便携签名器（thl-sign，内置）');
   // data_dir 只承载视频缓存（落在 server/stream-cache）；设备身份与
   // 密钥（均落在 apikeys.json）固定位于 server/config，不随本项变化。
   console.log('    data_dir(视频缓存) : ' + Config.str('runtime.data_dir', 'server'));

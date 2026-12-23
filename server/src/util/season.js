@@ -116,4 +116,4 @@ function seasonKeyword(title) {
   return t.endsWith('第') ? t : t + '第';
 }
 
-module.exports = { parseSeason, cnNumToNum, normalizeTitle, titleScore, seasonKeyword };
+module.exports = { parseSeason, normalizeTitle, titleScore, seasonKeyword };

@@ -22,15 +22,15 @@
 
 ### 挑哪个包
 
-| 你的系统 | 下载的文件（`1.4.0` 为例） |
+| 你的系统 | 下载的文件（`1.5.0` 为例） |
 |---|---|
-| Windows x86-64（绝大多数 PC） | `hongguo-web-1.4.0-Windows-x64.zip` |
-| Windows ARM64（骁龙等 ARM 电脑） | `hongguo-web-1.4.0-Windows-arm.zip` |
-| Linux x86-64（主流发行版、x86 云服务器） | `hongguo-web-1.4.0-Linux-x64.zip` |
-| Linux ARM64（树莓派、ARM 云主机、ARM 发行版） | `hongguo-web-1.4.0-Linux-arm.zip` |
-| macOS Apple 芯片（M 系列） | `hongguo-web-1.4.0-macOS-arm.zip` |
-| **旧版 Linux**（x86-64，新版 Node 跑不动） | `hongguo-web-1.4.0-Linux-x64-node24.zip` |
-| **旧版 Linux**（ARM64，新版 Node 跑不动） | `hongguo-web-1.4.0-Linux-arm-node24.zip` |
+| Windows x86-64（绝大多数 PC） | `hongguo-web-1.5.0-Windows-x64.zip` |
+| Windows ARM64（骁龙等 ARM 电脑） | `hongguo-web-1.5.0-Windows-arm.zip` |
+| Linux x86-64（主流发行版、x86 云服务器） | `hongguo-web-1.5.0-Linux-x64.zip` |
+| Linux ARM64（树莓派、ARM 云主机、ARM 发行版） | `hongguo-web-1.5.0-Linux-arm.zip` |
+| macOS Apple 芯片（M 系列） | `hongguo-web-1.5.0-macOS-arm.zip` |
+| **旧版 Linux**（x86-64，新版 Node 跑不动） | `hongguo-web-1.5.0-Linux-x64-node24.zip` |
+| **旧版 Linux**（ARM64，新版 Node 跑不动） | `hongguo-web-1.5.0-Linux-arm-node24.zip` |
 
 > 文件名里的版本号就是 `package.json` 的 `version` 字段，
 > 和包内「平台说明.txt」末尾标的版本一致 —— 两者对得上就说明下对了。
@@ -65,7 +65,7 @@ bash: ./node/bin/node: cannot execute binary file
 ### 解压并确认结构
 
 用系统自带的解压工具（Windows 下右键「全部解压缩」，
-Linux / macOS 下 `unzip hongguo-web-1.4.0-*.zip`）解开后，进入解压出来的目录：
+Linux / macOS 下 `unzip hongguo-web-1.5.0-*.zip`）解开后，进入解压出来的目录：
 
 ```bash
 # Linux / macOS 示例：包内结构直接铺在当前目录
@@ -75,7 +75,7 @@ ls
 应看到 `web/`、`server/`、`scripts/`、
 `node/` 以及「平台说明.txt」。`node/` 就是内置的 Node.js LTS 运行时，**无需再装 Node**。
 
-* Windows 资源管理器会多套一层 `hongguo-web-1.4.0-Windows-x64\` 同名文件夹，进不去记得再钻一层。
+* Windows 资源管理器会多套一层 `hongguo-web-1.5.0-Windows-x64\` 同名文件夹，进不去记得再钻一层。
 * 命令行 `unzip` 不会自动套文件夹，包内结构直接铺在当前目录。
 
 包内结构就是完整可运行的程序，后面所有命令都在这个目录里执行。
@@ -178,6 +178,23 @@ node -v          # 需 18+
 |---|---|---|
 | 同源（推荐） | <http://127.0.0.1:8000/> | 静态资源与 API 同源，无需额外配置 |
 | 本地文件 | `web/index.html` 双击打开 | `API_BASE` 自动回落 `http://127.0.0.1:8000` |
+
+### 手机端的播放器
+
+断点：`max-width: 640px` 或 `max-height: 480px`（后者兜住横屏手机）。
+命中后播放器不再是「居中卡片 + 外边距 + 圆角」，而是直接铺满整屏：
+
+| 部分 | 手机端表现 |
+|---|---|
+| 容器 | 通栏、无外边距/圆角/半透明遮罩，高度用 `100dvh`（回退 `100vh`），左右顶到屏幕边缘 |
+| 视频 | 吃掉顶部标题行与底部控件之间的全部高度，画面由 `object-fit: contain` 保持比例居中 —— 竖屏下宽度顶满，这就是能拿到的最大画面 |
+| 标题行 | 强制单行 + 横向滚动（剧名省略号，制作方/简介/关联剧集/收藏按钮左右滑动即可点到），高度恒定约 60px，不会因按钮多而涨行 |
+| 关闭 | 右上角 ✕ 放大成 44×44 圆形按钮（原来 28px），并把标题行一起固定在顶部；网页全屏按钮在手机上隐藏（已经铺满了，没有意义） |
+| 底部控件 | 第一行「第 N 集 / 下载 + 连播」，第二行播放状态与「重试」，按钮高 38px，底部留出安全区 |
+| 选集 / 下载 / 其他季 | 从贴附小浮层改成**底部抽屉**：通栏、圆角只留上方、内部滚动，选集按可用宽度自动分栏（原来固定一行五个 44px） |
+
+> 抽屉的坐标由 CSS 接管，`app.js` 的 `placeAnchored()` 在手机断点下不再写内联
+> `left / top`（传了 `bottomSheet` 的卡片），避免内联样式盖掉 CSS 规则。
 
 ### 首次使用会自动拿密钥
 
@@ -400,14 +417,15 @@ curl http://127.0.0.1:8000/health
   "ok": true,
   "uptime_s": 313,
   "sign_backends": [
-    { "url": "local", "ready": true, "probe": "pure-sign" }
+    { "url": "local", "ready": true, "probe": "thl-sign" }
   ],
   "api_host": "api5-normal-sinfonlinea.fqnovel.com"
 }
 ```
 
 > `sign_backends` 是兼容旧版 consumers 的形状字段，
-> `url: "local"` 表示签名在本进程内完成，恒就绪。
+> `url: "local"` 表示签名在本进程内完成，恒就绪；`probe` 只是当前签名实现的标识
+> （`thl-sign`，六头统一由便携签名器产出）。
 > 响应里已没有 `ffmpeg` / `transcode` / `h264_encoder` 字段：服务端不做转码，
 > 也从不调用外部程序。
 
@@ -554,7 +572,7 @@ node server/src/main.js --selftest
 | 8 | JSON 往返与数字语义（转义、精度、skipNulls、`1.0` 输出为 `1`） |
 | 9 | 播放缓存路径（`.play.mp4` 变体命中判定） |
 | 10 | 设备身份 device_id（格式、注入 base_query、落盘、`iid` 保持 0） |
-| 11 | 本地纯代码签名：六个头齐全、时间戳一致、branchOf 取值与 branch==1 抖动规避、hashF13 三分支固定向量 |
+| 11 | 签名（thl-sign 便携签名器）：六个头齐全、时间戳一致、与直接调用 thl-sign 的确定性头一致、branchOf 取值与 branch==1 抖动规避 |
 | 12 | 剧集解析：title 清洗（上游 title 实为简介） |
 | 13 | 本地链路密钥管理；管理口令生成与 apikeys.json 持久化 |
 | 14 | moov 定位：尾部 moov 也能找到（流式解密前置） |
@@ -567,13 +585,12 @@ node server/src/main.js --selftest
 | 21 | 分享链接解析：URL 提取、白名单主机校验、标题归一化与相似度打分 |
 | — | 季数解析（`第N季` / `第N部` / `（N）` / `Season N`、括号年份不误判、`titleScore`、关联关键词拼接） |
 | 22 | 制作方匹配（关联剧集过滤；空白 / 全角 / 大小写归一化、缺字段不过滤） |
-| 23 | 播放签名 551 Argus / Ladon：Simon 与 protobuf 固定向量、四组独立 Argus 密文、Ladon 黄金向量、签名与最终 query / 实际 body 绑定、无正文不带 `x-ss-stub` |
 
 这些都是踩坑后固化的回归基线，用于判断算法实现是否被改坏。
 预期结尾输出：
 
 ```
-  结果：251/251 全部通过
+  结果：225/225 全部通过
 ```
 
 > 上表按 `section()` 的执行顺序排列；标 `—` 的一行是 `util/season` 段，
@@ -602,8 +619,8 @@ hongguo-web/
 │   │   ├── selftest.js        自检套件
 │   │   ├── mp4-fixture.js     自检用最小加密 mp4 夹具
 │   │   ├── core/
-│   │   │   ├── pure-sign.js   本地纯代码签名（列表/搜索等接口的六个请求头）
-│   │   │   ├── playback-sign.js 播放专用真实签名（551 Argus + Ladon）
+│   │   │   ├── pure-sign.js   签名入口（六头转发 thl-sign + v5 播放签名封装/分支判定）
+│   │   │   ├── thl-sign.js    便携签名器（vendor 内嵌，实际计算所有签名头）
 │   │   │   ├── spade.js       spade -> content key
 │   │   │   ├── mp4.js         BMFF 盒树 + CENC 解密 + 纯 JS 减壳（剥离信令）
 │   │   │   ├── device.js      本机稳定 device_id
@@ -797,22 +814,24 @@ A：不需要，也从不需要。解密用 Node 内置 `crypto`，剥离 CENC �
 
 **Q：列表接口返回空 body？**
 
-A：这是上游的风控行为，与本地无关：`search` / `multi_video_detail`
-两个接口上游要求带签名，若请求未带或签名不被接受，上游返回 HTTP 200 + 空 body。
-本项目对这两个接口固定走本地签名，正常不会触发；若偶发出现，稍后重试即可。
+A：这类响应不能单凭空 body 判定为风控。搜索与剧集详情接口要求带签名，
+若请求未带或签名不被接受，上游可能返回 HTTP 200 + 空 body。此外，已失效的
+详情协议也会返回空 body；当前详情请求使用 `video_detail/v1`，遇到空响应会
+依次尝试四个上游域名。若持续失败，请根据日志中的 HTTP 状态与响应长度排查。
 
 播放取址（b 域名 `multi_video_model/v1`）自 2026-11-02 起恢复**签名请求**，
 2026-11-10 起对齐上游 6.6 的请求格式：先由 `playback-device.js` 注册匿名设备
 （播放身份视为一次性，每次取流注册全新身份），再用 device_id / iid / cdid
 组装 query，末尾追加 `ts`（秒）与 `_rticket`（毫秒）。
 
-**2026-11-11 起（对齐上游 6.9）播放签名换成真正的 551 Argus + Ladon**
-（`core/playback-sign.js`）：此前 `x-argus` / `x-ladon` 只是时间戳的 base64
-占位，上游收紧后这类请求一律返回 HTTP 200 + 空 body，换身份、换路径、换出口
-都没用。现在 `x-argus`（Simon + protobuf + AES）与 `x-ladon` 都按**最终 query
-原文与实际发送的 body** 计算，签名头绑定这条 URL，因此取流不跟随重定向。
-实测同一分集修复前 `PLAYBACK_EMPTY_RESPONSE`、修复后约 300ms 返回 25KB 完整
-模型；签名全部在本进程内算，没有外部依赖。
+**2026-11-11 起（对齐上游 6.9）播放签名曾换成 551 Argus + Ladon**
+（当时的 `core/playback-sign.js`，现已删除）：此前 `x-argus` / `x-ladon` 只是
+时间戳的 base64 占位，上游收紧后这类请求一律返回 HTTP 200 + 空 body，换身份、
+换路径、换出口都没用。当时把 `x-argus`（Simon + protobuf + AES）与 `x-ladon`
+都按**最终 query 原文与实际发送的 body** 计算，签名头绑定这条 URL，因此取流
+不跟随重定向；实测同一分集修复前 `PLAYBACK_EMPTY_RESPONSE`、修复后约 300ms
+返回 25KB 完整模型。该方案已于 2026-11-16 被下方 v5 签名链整体取代，对应模块
+一并移除，不再参与构建与自检。
 
 **2026-11-16 起（对齐上游 0.16.6）播放取址换成 Android v5 签名链**：接口为
 a 域名 `novel/player/multi_video_model/player/v1`（gzip JSON 正文），签名头只带
@@ -948,6 +967,9 @@ A：视频下方左侧有个「第 xx 集」按钮，点击后从按钮**上方*
 卡片内可滚动（集数多时），点卡片右上角 ✕、按 `Esc` 或点击卡片外部都可关闭。
 单集播放（无剧集列表）时该按钮自动隐藏。想从第 1 集重看，在这里选第 1 集即可。
 
+> 手机上（≤640px 宽或 ≤480px 高）改为从**屏幕底部升起、通栏的抽屉**，
+> 一行按可用宽度自动分栏，内部滚动，点右上角 ✕ 关闭。
+
 > 集数**只在左侧按钮上出现**。播放器下方正中的状态区只放播放状态，
 > 播放成功后为空；集数信息不再重复出现在状态位。
 
@@ -957,11 +979,11 @@ A：默认**隐藏**。剧集名右侧有个「简介」小按钮，鼠标移上
 鼠标移开、按 `Esc` 或点别处即收起。点击按钮也能切换显示/隐藏，方便触屏或键盘操作。
 简介为空时按钮自动隐藏，不占位。
 
-> 数据来源：简介取自 App 详情接口（`multi_video_detail/v1`）。
-> 该接口偶发返回 HTTP 200 + 空 `data`（瞬时软拦截），已内置 2 次重试（间隔 400ms）作为兜底。
-> 注意：旧的 `multi_video_detail/preload/v1` 已废弃，上游对它恒定返回 HTTP 200 + 0 字节空 body，
-> 现统一改用 `multi_video_detail/v1`。官网网页数据源已失效，不再作为分集兜底。
-> 若某部剧确实没有简介（新剧未填），按钮会隐藏。
+> 数据来源：简介取自 App 详情接口（`video_detail/v1`）。该接口只支持单剧查询，
+> 批量元数据接口会串行复用此链路，并继续使用内存缓存。
+> 旧的 `multi_video_detail` 系列接口已失效，实测返回 HTTP 200 + 0 字节空 body；
+> 现统一改用 `video_detail/v1`，空响应时依次尝试四个上游域名。
+> 官网网页数据源已失效，不再作为分集兜底。若某部剧确实没有简介，按钮会隐藏。
 
 **Q：为什么状态栏文案不会把弹层顶高？**
 
@@ -973,6 +995,15 @@ A：状态栏固定占两行高度（`min-height: 3em` + `line-height: 1.5`）�
 A：320px 起可用。极窄屏（≤430px）下搜索按钮只保留 🔍 图标、图标按钮缩到 30px，
 分类标签自己横向滚动。实测 320 / 360 / 390 / 430 / 560 / 768px 六档
 `document.scrollWidth` 均等于视口宽度，无横向滚动。
+
+**Q：手机上播放器怎么退出？画面太小怎么办？**
+
+A：手机上（≤640px 宽或 ≤480px 高）播放器直接铺满整屏，**右上角是一个 44×44
+的圆形 ✕**，点它即可退出（比原来的 28px 小图标好按得多）；退出入口仍然只有这一处
+（点空白处刻意不关闭，避免看剧时误触）。
+画面占据顶部标题行与底部控件之间的全部高度，竖屏下左右顶到屏幕边缘，
+是 16:9 片源在竖屏能给到的最大尺寸。
+选集/下载/其他季在手机上是底部抽屉，详见「怎么切换集数」。
 
 **Q：首次启动一直显示「获取中」，是不是坏了？**
 
@@ -999,8 +1030,8 @@ A：不用填。收到 401 时前端会自动换新密钥并重新加载，卡�
 本项目的逆向分析思路与部分实现，参考自以下开源项目：
 
 - **[hongguo-desktop-releases](https://github.com/waligoraamodio288-rgb/hongguo-desktop-releases)** —— 桌面端版本，提供了本项目最初的分析起点与对照实现，感谢原作者的分享。
-- **[jackotom/hongguo-drama](https://github.com/jackotom/hongguo-drama)** —— 纯代码签名（x-gorgon / x-khronos / x-ladon / x-argus / x-helios / x-medusa）的参考实现，本项目 `core/pure-sign.js` 移植自此；播放专用签名（551 Argus + Ladon）移植自其 6.9 版本的 `src/native/playback-signature.js`（实现源自 N3urda/hongguoTV 与 ch6vip/fqapp，GPL-3.0-only），对应本项目 `core/playback-sign.js`。
-- **[N3urda/hongguoTV](https://github.com/N3urda/hongguoTV)** —— Android TV 端实现，提供了 v5 播放签名（Medusa / Helios / Khronos，`SIGNING_V5.md` / `Signer.kt` / `MobilePlayback.kt`）的参考实现，本项目 `core/pure-sign.js` 的 v5 播放签名与 `service/app-source.js` 的 v5 取流链路移植自此（GPL-3.0-only），感谢原作者的分享。
+- **[jackotom/hongguo-drama](https://github.com/jackotom/hongguo-drama)** —— 纯代码签名（x-gorgon / x-khronos / x-ladon / x-argus / x-helios / x-medusa）的参考实现，其手工移植版本曾放在本项目 `core/pure-sign.js`，现已删除，六头统一改由 `core/thl-sign.js` 便携签名器产出（`core/pure-sign.js` 只做转发）；播放专用签名（551 Argus + Ladon）曾移植自其 6.9 版本 `src/native/playback-signature.js`（实现源自 N3urda/hongguoTV 与 ch6vip/fqapp，GPL-3.0-only），对应模块已在 v5 签名链切换后删除。
+- **[N3urda/hongguoTV](https://github.com/N3urda/hongguoTV)** —— Android TV 端实现，提供了 v5 播放签名（Medusa / Helios / Khronos，`SIGNING_V5.md` / `Signer.kt` / `MobilePlayback.kt`）的参考实现，本项目 v5 播放签名链路（`core/pure-sign.js` 的 `signPlaybackV5` + `core/thl-sign.js`）与 `service/app-source.js` 的 v5 取流链路移植自此（GPL-3.0-only），感谢原作者的分享。
 - **[never88gone/THLRedGuo](https://github.com/never88gone/THLRedGuo)** —— 官方短剧 JS 数据源（发布标签 [`official-source`](https://github.com/never88gone/THLRedGuo/releases/tag/official-source)，资产 `hongguo.js`）。2026-11-25 起上游开始拒绝此前移植的 v5 x-medusa，本项目改用该数据源中标注 `THL_PORTABLE_APP_BEGIN` 的便携签名器：`core/thl-sign.js` 即由该区域原样内嵌生成（GPL-3.0-only，仅加一层作用域导出，算法与常量未改），`service/app-source.js` 的单集取流路由（`novel/player/video_model/v1/`，明文 JSON + `device_level=3`）与空响应处理顺序也同步自该实现。感谢原作者的分享。
 
 ---
