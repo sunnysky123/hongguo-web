@@ -1,0 +1,19 @@
+{
+  "name": "果壳剧场",
+  "short_name": "果壳剧场",
+  "description": "果壳剧场 · 局域网直连的短剧播放器：无广告、自动连播",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0e0f13",
+  "theme_color": "#0e0f13",
+  "icons": [
+    {
+      "src": "favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

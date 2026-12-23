@@ -27,6 +27,7 @@ const Http = require('../util/http');
 const Safeguards = require('../core/safeguards');
 const AppSource = require('../service/app-source');
 const Guard = require('./upstream-guard');
+const Transcode = require('./transcode');
 const { readFullySync, errMsg } = require('../util/common');
 
 /** 默认保留的缓存文件数上限。 */
@@ -263,17 +264,19 @@ class Paths3 {
  * 而基名不含.raw 段，所以加密内容最终落盘的是 <vid>_<q>.play.mp4。
  * 三个变体都必须参与命中判定，否则加密集永远命中不了缓存。
  */
-function cachePaths(vid, quality) {
+function cachePaths(vid, quality, opts) {
   const q = (quality === null || quality === undefined) ? '' : String(quality);
   let safeQ = q.replace(/[^\w]/g, '');
   if (safeQ === '') safeQ = 'best';
-  const base = path.join(cacheDir(), vid + '_' + safeQ);
+  // Native playback must never reuse the browser's transcoded H.264 cache.
+  const suffix = opts && opts.sourceOriginal ? '_source' : '';
+  const base = path.join(cacheDir(), vid + '_' + safeQ + suffix);
   return new Paths3(base + '.mp4', base + '.play.mp4', base + '.raw.mp4');
 }
 
 /** 命中缓存则返回可播放文件路径，否则 null。 */
-function cachedPath(vid, quality) {
-  const p = cachePaths(vid, quality);
+function cachedPath(vid, quality, opts) {
+  const p = cachePaths(vid, quality, opts);
   for (const c of [p.play, p.out, p.raw]) {
     try {
       if (fs.existsSync(c) && fs.statSync(c).size > 0) return c;
@@ -331,7 +334,7 @@ const PREWARM_MAX_RETRIES = 2;
 const PREWARM_RETRY_DELAY_MS = 500;
 
 /** 预热执行体：失败时按 PREWARM_MAX_RETRIES 重试，全数失败才抛出。 */
-async function prewarmOnce(vid, quality) {
+async function prewarmOnce(vid, quality, opts) {
   let last = null;
   for (let attempt = 0; attempt <= PREWARM_MAX_RETRIES; attempt++) {
     if (attempt > 0) {
@@ -351,7 +354,7 @@ async function prewarmOnce(vid, quality) {
       await Safeguards.sleep(PREWARM_RETRY_DELAY_MS);
     }
     try {
-      return await ensureDecrypted(vid, quality);
+      return await ensureDecrypted(vid, quality, opts);
     } catch (e) {
       last = e;
       // 「只有 BVC2」是确定性结果：上游这一集根本没有 H.264/HEVC 版本，
@@ -403,9 +406,9 @@ const PREWARM_QUEUE_MAX = 64;
 let prewarmActive = 0;
 const prewarmQueue = [];
 
-function runPrewarm(vid, quality) {
+function runPrewarm(vid, quality, opts) {
   prewarmActive++;
-  prewarmOnce(vid, quality)
+  prewarmOnce(vid, quality, opts)
     .catch((e) => {
       // BVC2 不是故障，只是浏览器放不了：降级成一条 info，避免用户看到
       // 满屏「预热失败」告警而误以为程序坏了。
@@ -423,30 +426,73 @@ function runPrewarm(vid, quality) {
 }
 
 /** 预热：后台触发解密，不阻塞响应。 */
-async function prewarm(vid, quality) {
-  const hit = cachedPath(vid, quality);
+async function prewarm(vid, quality, opts) {
+  const hit = cachedPath(vid, quality, opts);
   if (hit !== null) return 'cached';
   // 故意不等待：让解密在后台跑
   if (prewarmActive >= PREWARM_MAX_CONCURRENCY && prewarmQueue.length >= PREWARM_QUEUE_MAX) {
     // 执行位与队列都满：退化为当前调用同步执行，保证预热仍然生效
     try {
-      await prewarmOnce(vid, quality);
+      await prewarmOnce(vid, quality, opts);
     } catch (e) {
       prewarmFailLog(vid, e);
       return 'failed';
     }
     return 'warming';
   }
-  const schedule = () => runPrewarm(vid, quality);
+  const schedule = () => runPrewarm(vid, quality, opts);
   if (prewarmActive < PREWARM_MAX_CONCURRENCY) schedule();
   else prewarmQueue.push(schedule);
   return 'warming';
 }
 
+/**
+ * BVC2-only 集的转码兜底：取 BVC2 轨 → （加密时解密减壳）→ ffmpeg 转 H.264
+ * → 落盘到 play 成品位。转码完成后的集与普通集完全一样，缓存直接命中。
+ *
+ * 只在 ffmpeg 可用（Transcode.available()）时才会被调用；失败时原样上抛，
+ * 上层收到 BVC2_ONLY 以外的错误按普通故障处理。
+ */
+async function transcodeBvc2(vid, quality, opts, p) {
+  const t = await videoTrack(vid, quality, { ...opts, allowBvc2: true });
+  if (t === null || t === undefined || t.url === null
+      || t.url === undefined || t.url === '') {
+    throw new Error('BVC2 转码：无直链 / video_model');
+  }
+  // 密文先落 raw 位，解密减壳后原地变成 VVC 明文；未加密直接把 raw 当源。
+  const raw = p.raw;
+  await download(t.url, raw);
+  let src = raw;
+  if (t.encrypt) {
+    const r = await offlineDecrypt(t.spadeA, raw, raw);
+    src = (r.path !== null && r.path !== undefined) ? r.path : raw;
+  }
+  try {
+    // bvc2 私有标签统一升级成标准 vvc1/vvcC，ffmpeg 才认得出编码。
+    try { Mp4.normalizeByteVc2(src); } catch (e) { /* 改不动就按原样交给 ffmpeg */ }
+    const tmp = p.out + '.transcoding.mp4';
+    Log.info('BVC2 转码 ' + vid + '：开始（源 ' + src + '）');
+    await Transcode.transcodeToAvc(src, tmp, fs.existsSync(src) ? fs.statSync(src).size : 0);
+    fs.renameSync(tmp, p.play);
+    Log.info('BVC2 转码 ' + vid + '：完成 '
+      + (fs.statSync(p.play).size / 1048576).toFixed(1) + 'MB');
+  } finally {
+    // 未加密路径 raw 还留着 VVC 原文件：转码完成后删掉，避免占双份缓存。
+    // （offlineDecrypt 减壳成功时 raw 已自删；只有失败回退才会留 raw。）
+    if (fs.existsSync(raw)) {
+      try { fs.unlinkSync(raw); } catch (e) { /* 清理失败不影响成品 */ }
+    }
+  }
+  if (isBvc2File(p.play)) {
+    throw new Error('BVC2 转码产物异常：输出仍是 VVC，请检查 ffmpeg 版本（需 7.0+ 含 vvc 软解）');
+  }
+  return p.play;
+}
+
 /** 确保某集已解密并落盘缓存，返回可播放 mp4 路径。 */
 async function ensureDecrypted(vid, quality, opts) {
   fs.mkdirSync(cacheDir(), { recursive: true });
-  const p = cachePaths(vid, quality);
+  const p = cachePaths(vid, quality, opts);
   const allowBvc2 = !!(opts && opts.allowBvc2);
 
   /**
@@ -455,7 +501,7 @@ async function ensureDecrypted(vid, quality, opts) {
    * BVC2_ONLY，让上层给出「下载后本地播放」的提示。
    */
   const usableCache = () => {
-    const hit = cachedPath(vid, quality);
+    const hit = cachedPath(vid, quality, opts);
     if (hit === null) return null;
     if (!allowBvc2 && isBvc2File(hit)) return null;
     // 早期下载的 BVC2 成品还带着私有标签，顺手升级成标准 VVC。
@@ -483,7 +529,21 @@ async function ensureDecrypted(vid, quality, opts) {
     const again = usableCache();
     if (again !== null && again !== p.raw) return again;
 
-    const t = await videoTrack(vid, quality, opts);
+    let t;
+    try {
+      t = await videoTrack(vid, quality, opts);
+    } catch (e) {
+      // 本集只有 BVC2 片源且 ffmpeg 可用：转成 H.264 落缓存后照常返回。
+      // 不改 prewarm 的跳过策略——整剧预热串行转码会刷爆磁盘与 CPU。
+      if (e !== null && e !== undefined && e.code === AppSource.ERR_BVC2_ONLY
+          && !(opts && opts.sourceOriginal)
+          && Transcode.available()) {
+        const out = await transcodeBvc2(vid, quality, opts, p);
+        pruneCache();
+        return out;
+      }
+      throw e;
+    }
     if (t === null || t === undefined || t.url === null
         || t.url === undefined || t.url === '') {
       throw new Error('无直链 / video_model');
@@ -596,4 +656,6 @@ module.exports = {
   prewarm,
   pruneCache,
   bvc2OnlyMessage,
+  isBvc2File,
+  transcodeBvc2,
 };

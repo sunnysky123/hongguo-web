@@ -2,10 +2,12 @@
 /**
  * 上游取流熔断与日志节流。
  *
- * 背景：播放接口会对整批请求返回
- * HTTP 200 + 0 字节，6 部不同剧全数如此、响应在 100ms 内返回；匿名设备
- * 注册本身正常，换一个新注册身份也照样空 —— 是上游按请求特征/出口 IP
- * 整体收紧，与「哪一集」「哪个设备身份」都无关。
+ * 背景（2026-12-21 实测，已推翻旧推断）：播放接口按「播放身份」软限流 ——
+ * 同一个匿名注册身份（device_id/iid）在短时间内取流若干集后就改回
+ * HTTP 200 + 0 字节；换一个新注册身份立刻恢复取流（同一台设备、同一出口
+ * IP、同一集都可用），而被判空的旧身份冷却几分钟后依旧返回空。因此恢复
+ * 手段是「换身份」（见 app-source.js 的 takeIdentity / renewIdentity），
+ * 不是等冷却。
  *
  * 这种故障有兩個副作用，本模块各管一个：
  *   1) 熔断：整剧下载 / 批量预热会对同一接口连打几十次，每次都白等超时。
@@ -19,14 +21,19 @@
  */
 const Log = require('../util/log');
 
-/** 连续多少次空响应后进入熔断。 */
-const FAIL_THRESHOLD = 3;
+/**
+ * 连续多少次空响应后进入熔断。
+ * 一次用户取流最多扇出 4 条路由 + 2 条空响应恢复，单个请求内就能计到 6 次
+ * 空响应；阈值必须高于它，否则一次失败就把整个进程锁住。
+ */
+const FAIL_THRESHOLD = 8;
 
 /** 首次熔断的冷却时长（毫秒）。 */
-const BASE_COOLDOWN_MS = 30 * 1000;
+const BASE_COOLDOWN_MS = 15 * 1000;
 
-/** 退避上限：反复熔断时冷却时间翻倍，但不超过 5 分钟。 */
-const MAX_COOLDOWN_MS = 5 * 60 * 1000;
+/** 退避上限：反复熔断时冷却时间翻倍，但不超过 60 秒（换身份才是真正的恢复
+ * 手段，长冷却只会把用户挡在失败层里）。 */
+const MAX_COOLDOWN_MS = 60 * 1000;
 
 /** 同类告警的最小间隔（毫秒），间隔内的失败只计数不输出。 */
 const WARN_INTERVAL_MS = 60 * 1000;
@@ -183,6 +190,20 @@ function state() {
   };
 }
 
+/**
+ * 换新身份后重开一次探测位：空响应是「按身份」判定的，旧身份的连续计数
+ * 不该继续拦住新身份；熔断也要一并打开，否则 acquire() 连探测都不放行。
+ * trips 与告警节流保留，便于日志里看出「这是第几次熔断」。
+ */
+function reopenAfterRotate() {
+  consecutive = 0;
+  openUntil = 0;
+  openMs = 0;
+  probing = false;
+  warnAt = 0;
+  suppressed = 0;
+}
+
 /** 清空全部状态，仅测试使用。 */
 function reset() {
   consecutive = 0;
@@ -198,6 +219,6 @@ function reset() {
 }
 
 module.exports = {
-  acquire, releaseProbe, reportOk, reportEmpty, warn, shouldRotateDevice, blockedMessage,
-  state, reset,
+  acquire, releaseProbe, reportOk, reportEmpty, reopenAfterRotate, warn, shouldRotateDevice,
+  blockedMessage, state, reset,
 };

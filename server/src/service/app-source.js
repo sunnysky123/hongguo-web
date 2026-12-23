@@ -177,43 +177,184 @@ const BVC2_ONLY_MSG = '本集仅提供 ByteVC2（H.266/VVC）片源，浏览器�
  * @returns {Promise<{url,spadeA,encrypt,definition,size,codec}>} 可用轨道；
  *   任何一步失败都抛异常，由调用方决定是否回退到其他取流路径
  */
+
+/** 同一身份累计成功取流多少次后主动换新身份（上游按身份限流，别等被判空）。 */
+const ROTATE_AFTER_FETCHES = 3;
+
+/** 因被判空而换新身份的最小间隔（毫秒）：太密会把注册接口打热。 */
+const ROTATE_COOLDOWN_MS = 15 * 1000;
+
+/** 一次取流最多用几个身份（首个身份 + 换新后重试 1 次）。 */
+const IDENTITY_ATTEMPTS = 2;
+
+/** 当前身份已累计成功取流次数。 */
+let fetchesOnIdentity = 0;
+
+/** 当前身份已到轮换点：下一次取流前必须先换新身份。 */
+let identityExhausted = false;
+
+/** 上一次换身份的时机（毫秒）；0 表示本进程还没换过。 */
+let rotatedAt = 0;
+
+/** 上一次「因被判空而换身份」的时机（毫秒），用于限制失败重试的换身份频率。 */
+let lastRejectedRotateAt = 0;
+
+/** 最近若干次取流失败的证据（/health 诊断用，最多 8 条）。 */
+const FAILURES = [];
+const FAILURES_MAX = 8;
+/** 本次进程累计取流失败次数（环只保留最近 8 条证据）。 */
+let failuresTotal = 0;
+
+/** 记一条取流失败证据（只留判定所需的字段，不存完整响应）。 */
+function noteFailure(vid, identity, error) {
+  failuresTotal += 1;
+  FAILURES.push({
+    at: Date.now(),
+    vid: String(vid),
+    code: (error && error.code) || 'ERROR',
+    msg: String((error && error.message) || error).slice(0, 240),
+    device: (identity && identity.device_id) ? String(identity.device_id).slice(-8) : '',
+    upstream: (error && error.upstream) || null,
+  });
+  if (FAILURES.length > FAILURES_MAX) FAILURES.shift();
+}
+
+/**
+ * 是否属于「按身份」的拒绝：空响应与熔断期快速失败都属于这一类。
+ * 换新身份是唯一有效的恢复手段（实测：重启进程换身份后冷集立刻恢复取流，
+ * 而被判空的旧身份冷却几分钟后依旧返回空）。
+ *
+ * @param {Error} error 取流错误
+ * @returns {boolean} 是否值得换身份重试
+ */
+function isIdentityRejected(error) {
+  if (error === null || error === undefined) return false;
+  return error.code === 'PLAYBACK_EMPTY_RESPONSE' || error.code === 'PLAYBACK_CIRCUIT_OPEN';
+}
+
+/**
+ * 换新身份：清掉共享注册缓存后重新注册（prewarm 与 /stream 共用同一身份）。
+ *
+ * @param {string} [rejectedDeviceId] 被判空的设备 id（只失效匹配的缓存）
+ */
+async function renewIdentity(rejectedDeviceId) {
+  await resetPlaybackDevice(rejectedDeviceId);
+  fetchesOnIdentity = 0;
+  identityExhausted = false;
+  rotatedAt = Date.now();
+}
+
+/**
+ * 本次取流该用哪个身份：到轮换点就先换新（主动），否则复用缓存身份。
+ * @returns {Promise<{device_id,iid,cdid}>} 本次使用的身份
+ */
+async function takeIdentity() {
+  if (identityExhausted && Date.now() - rotatedAt >= ROTATE_COOLDOWN_MS) {
+    const used = fetchesOnIdentity;
+    await renewIdentity();
+    Log.info('播放身份已轮换（同一身份累计取流 ' + used + ' 次，主动换新）');
+  }
+  return getPlaybackDevice();
+}
+
+/** 记一次成功取流；到轮换点后标记该身份「该换了」。 */
+function noteIdentitySuccess() {
+  fetchesOnIdentity += 1;
+  if (fetchesOnIdentity >= ROTATE_AFTER_FETCHES) identityExhausted = true;
+}
+
+/** 当前播放身份状态快照（/health 诊断用）。 */
+function identityState() {
+  return {
+    fetches: fetchesOnIdentity,
+    exhausted: identityExhausted,
+    rotatedAt,
+    rotateAfter: ROTATE_AFTER_FETCHES,
+    lastRejectedRotateAt,
+    recentFailures: FAILURES.slice(),
+    failuresTotal: failuresTotal,
+  };
+}
+
+/**
+ * 用指定身份跑一次取流：单集接口 → video_tab 恢复 → 旧 player/v1 回退。
+ * 三条路径共用同一个身份：换身份必须在更外层做（见 fetch）。
+ *
+ * @param {string|number} vid 分集 id
+ * @param {{device_id,iid,cdid}} identity 本次身份
+ * @param {Buffer} legacyBody 旧 player/v1 的 gzip 请求体
+ * @returns {Promise<object>} 片源模型
+ */
+async function fetchWithIdentity(vid, identity, legacyBody) {
+  let firstError = null;
+  try {
+    return modelOfSingle(await postVideoModel(vid, identity), vid);
+  } catch (error) {
+    firstError = error;
+    if (!isRecoverableEmpty(error)) throw error;
+  }
+  // 空响应恢复 1：同一个注册身份补一次签名 GET video_tab，只认「就是这一集」
+  try {
+    const recovered = await recoverFromVideoTab(vid, identity, firstError);
+    // 空响应已先计入熔断；恢复成功要把它清掉，否则连着几次空就白熔断了
+    Guard.reportOk();
+    return recovered;
+  } catch (error) {
+    // 只吞掉「恢复也空」的情况，其余错误（限流、业务拒绝）照常上抛
+    if (error !== firstError) throw error;
+  }
+  // 空响应恢复 2：退回旧的 player/v1 POST（同一条新签名链）
+  try {
+    const legacy = modelOfPlayer(await postPlaybackV5(legacyBody, vid, identity), vid);
+    Guard.reportOk();
+    return legacy;
+  } catch (error) {
+    if (!isRecoverableEmpty(error)) throw error;
+    throw firstError;
+  }
+}
+
 async function fetch(vid, quality, opts) {
   if (vid === null || vid === undefined || !/^\d{1,30}$/.test(String(vid))) {
     throw new Error('分集编号无效');
   }
 
   // ---- 1. 播放取流：单集接口 + 便携签名器 ----
-  // 身份进程内复用（见 playback-device.js）。
-  const legacyBody = zlib.gzipSync(Buffer.from(Json.stringify(v5Payload(vid))));
+  // 身份按轮换策略取用（见 playback-device.js / takeIdentity）：上游按「播放
+  // 身份」软限流，同一身份取流若干集后整批返回 200 + 空 body，换新身份立刻
+  // 恢复；所以这里既主动轮换，也在被判空时换身份重试 —— 绝不能像 1.4.2 那样
+  // 让 /stream 抱着被判空的旧身份死磕，那等于「只能重启 App 才恢复」。
+  const noRotate = !!(opts && opts.noRotate);
+  const legacyBody = zlib.gzipSync(Buffer.from(JSON.stringify(v5Payload(vid))));
   const model = await paced(async () => {
-    const identity = await getPlaybackDevice();
-    let firstError = null;
-    try {
-      return modelOfSingle(await postVideoModel(vid, identity), vid);
-    } catch (error) {
-      firstError = error;
-      if (!isRecoverableEmpty(error)) throw error;
+    let lastError = null;
+    for (let attempt = 0; attempt < IDENTITY_ATTEMPTS; attempt += 1) {
+      const identity = noRotate ? await getPlaybackDevice() : await takeIdentity();
+      try {
+        const result = await fetchWithIdentity(vid, identity, legacyBody);
+        noteIdentitySuccess();
+        return result;
+      } catch (error) {
+        lastError = error;
+        noteFailure(vid, identity, error);
+        if (noRotate) throw error;
+        if (!isIdentityRejected(error) || attempt + 1 >= IDENTITY_ATTEMPTS) throw error;
+        // 被判空 / 熔断：换新身份后在同一次请求内重试一次。换身份有最小间隔，
+        // 避免上游整体故障时把匿名注册接口打成异常流量。
+        if (lastRejectedRotateAt !== 0 && Date.now() - lastRejectedRotateAt < ROTATE_COOLDOWN_MS) {
+          throw error;
+        }
+        lastRejectedRotateAt = Date.now();
+        Log.warn('播放身份返回空响应，换新身份后重试（第 ' + (attempt + 1) + ' 次）');
+        await renewIdentity(identity.device_id);
+        // 熔断是「旧身份被判空」带出来的：换身份后必须重开，否则 acquire() 连
+        // 探测都不放行（老版本正是卡在这里，用户只能退出重进）。
+        Guard.reopenAfterRotate();
+      }
     }
-    // 空响应恢复 1：同一个注册身份补一次签名 GET video_tab，只认「就是这一集」
-    try {
-      const recovered = await recoverFromVideoTab(vid, identity, firstError);
-      // 空响应已先计入熔断；恢复成功要把它清掉，否则连着几次空就白熔断了
-      Guard.reportOk();
-      return recovered;
-    } catch (error) {
-      // 只吞掉「恢复也空」的情况，其余错误（限流、业务拒绝）照常上抛
-      if (error !== firstError) throw error;
-    }
-    // 空响应恢复 2：退回旧的 player/v1 POST（同一条新签名链）
-    try {
-      const legacy = modelOfPlayer(await postPlaybackV5(legacyBody, vid, identity), vid);
-      Guard.reportOk();
-      return legacy;
-    } catch (error) {
-      if (!isRecoverableEmpty(error)) throw error;
-      throw firstError;
-    }
+    throw lastError;
   });
+
 
   // ---- 2. 片源模型：新版可能直接内联在 video_model.video_list ----
   // video_tab 返回的 video_list 是对象 map，旧 POST 内联形态是数组，两种
@@ -701,6 +842,14 @@ function playbackFailure(res, text, identity) {
     // 有 Retry-After 说明上游在限流：补请求只会加重，交给熔断退避
     const retryAfter = res.header('Retry-After');
     error.backoff = retryAfter !== null && retryAfter !== '';
+    // 上游拒绝的取证：留响应头（logid/限流/长度），空 body 本身没有内容可存。
+    error.upstream = {
+      logid: res.header('x-tt-logid') || res.header('x-request-id') || '',
+      retryAfter: retryAfter || '',
+      contentLength: res.header('content-length') || '',
+      status: res.status,
+      server: res.header('server') || '',
+    };
     Guard.reportEmpty();
   } else if (j !== null && code !== 0) {
     error.code = 'BUSINESS_REJECTED';
@@ -931,6 +1080,7 @@ function checkedUrl(value, domains) {
 
 module.exports = {
   fetch,
+  identityState,
   resetPlaybackDevice,
   DEVICE_BASE,
   PLAYBACK_DEVICE,

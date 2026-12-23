@@ -1,4 +1,4 @@
-/* 红果短剧 · 网页版 —— 前端逻辑
+/* 果壳剧场 —— 前端逻辑
  *
  * 设计要点：
  *  1. 纯静态、零构建、零依赖，直接双击 index.html 即可打开；
@@ -50,6 +50,133 @@
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
+
+  // ---------- 性能层:懒加载 / 虚拟滚动 / 预加载框架 ----------
+  /*
+   * Perf —— 图片懒加载 + 触底哨兵(虚拟滚动/无限加载)。
+   *   不用 IntersectionObserver:分页注释里记过教训,哨兵+IO 在嵌套
+   *   滚动容器中不触发,滚动容器识别不可靠。这里用 document 捕获阶段的
+   *   scroll 事件(捕获能收到任何后代滚动容器的滚动)+ rAF 节流,
+   *   直接 getBoundingClientRect 判定,行为可预期。
+   * Prefetch —— 动态预加载框架:带并发上限与缓存淘汰的请求队列,
+   *   网络差(saveData/2g)时自动降级跳过预取。
+   */
+  const Perf = (() => {
+    const NEAR = 500;            // 图片提前量:距视口 500px 内开始加载
+    const SENT_NEAR = 300;       // 哨兵提前量:距视口 300px 内触发
+    const imgs = new Set();      // 待加载 img[data-src]
+    const sentinels = new Map(); // 哨兵元素 -> 触发回调(执行一次即解除)
+    let ticking = false;
+
+    function loadImage(img) {
+      imgs.delete(img);
+      if (!img || img.dataset.loaded) return;
+      img.dataset.loaded = '1';
+      const src = img.dataset.src;
+      if (!src) return;
+      img.decoding = 'async';
+      img.src = src; // 失败兜底沿用模板里的 onerror 属性
+    }
+
+    function sweep() {
+      ticking = false;
+      const vh = window.innerHeight || document.documentElement.clientHeight;
+      for (const img of Array.from(imgs)) {
+        if (!img.isConnected) { imgs.delete(img); continue; } // 已被卸载
+        const r = img.getBoundingClientRect();
+        if (r.width > 0 && r.top < vh + NEAR && r.bottom > -NEAR) loadImage(img);
+      }
+      for (const [el, cb] of Array.from(sentinels)) {
+        if (!el.isConnected) { sentinels.delete(el); continue; }
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && r.top < vh + SENT_NEAR && r.bottom > -50) {
+          sentinels.delete(el);
+          try { cb(); } catch { /* 回调自带容错 */ }
+        }
+      }
+    }
+
+    function sweepSoon() {
+      if (ticking) return;
+      ticking = true;
+      requestAnimationFrame(sweep);
+    }
+
+    // 捕获阶段:任何后代滚动容器(#view、.ep-grid、弹层)的滚动都会路过这里
+    document.addEventListener('scroll', sweepSoon, { capture: true, passive: true });
+    window.addEventListener('resize', sweepSoon, { passive: true });
+    // DOM 动态插入的 img[data-src] 自动登记(卡片/历史/收藏/选集全覆盖)
+    new MutationObserver((muts) => {
+      for (const m of muts) {
+        for (const n of m.addedNodes) {
+          if (n.nodeType !== 1) continue;
+          if (n.tagName === 'IMG' && n.dataset && n.dataset.src) imgs.add(n);
+          if (n.querySelectorAll) {
+            n.querySelectorAll('img[data-src]').forEach((i) => imgs.add(i));
+          }
+        }
+      }
+      sweepSoon();
+    }).observe(document.documentElement, { childList: true, subtree: true });
+
+    return {
+      /** 触底哨兵:el 可见(提前 300px)时执行 cb,执行一次自动解除。 */
+      sentinel(el, cb) { if (el) sentinels.set(el, cb); sweepSoon(); },
+      /** 立即安排一次判定(弹层展开等无滚动事件的场景)。 */
+      sweepSoon,
+    };
+  })();
+
+  const Prefetch = (() => {
+    const MAX_CONC = 3;      // 并发上限:预取不得挤占正常请求
+    const CACHE_MAX = 48;    // 缓存淘汰上限(最旧先出)
+    const cache = new Map(); // key -> Promise
+    let active = 0;
+    const queue = [];
+
+    const conn = (navigator.connection || navigator.mozConnection
+      || navigator.webkitConnection) || {};
+    const netPoor = () => Boolean(conn.saveData)
+      || /^(slow-)?2g$/.test(conn.effectiveType || '');
+
+    function pump() {
+      while (active < MAX_CONC && queue.length) {
+        const job = queue.shift();
+        active += 1;
+        Promise.resolve().then(job.fn)
+          .catch(() => { /* 预取失败静默 */ })
+          .then(() => { active -= 1; pump(); });
+      }
+    }
+
+    function run(key, fn) {
+      if (cache.has(key)) return cache.get(key);
+      const p = Promise.resolve().then(fn).catch(() => null);
+      cache.set(key, p);
+      if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
+      return p;
+    }
+
+    return {
+      /** 预取 JSON:结果进缓存,正式请求经 cachedJson 命中复用。 */
+      json(url) {
+        if (!url || netPoor()) return null;
+        return run(url, () => fetch(url).then((r) => (r.ok ? r.json() : null)));
+      },
+      /** 命中预取缓存则返回其 Promise,否则 null(调用方自己发正式请求)。 */
+      cachedJson(url) {
+        const hit = cache.get(url);
+        return hit ? hit.then((v) => (v === null ? null : v)) : null;
+      },
+      /** 视频首段 Range 预热(128KB):CDN 与服务端缓存先行。 */
+      videoRange(url) {
+        if (!url || netPoor()) return;
+        run('vid:' + url, () => fetch(url, {
+          headers: { Range: 'bytes=0-131071' },
+        }).catch(() => null));
+      },
+    };
+  })();
 
   /* ---------- 播放历史 / 收藏 ----------
    * 都存在 localStorage：
@@ -165,7 +292,7 @@
   function coverImgHtml(cover, alt = '') {
     const img = coverUrl(cover);
     return img
-      ? `<img loading="lazy" src="${esc(img)}" alt="${esc(alt)}"
+      ? `<img data-src="${esc(img)}" alt="${esc(alt)}"
            onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'ph',textContent:'无封面'}))">`
       : `<div class="ph">无封面</div>`;
   }
@@ -175,9 +302,30 @@
     return `<div class="poster">${coverImgHtml(cover)}</div>`;
   }
 
+  /**
+   * 客户端事件上报：把「开播/切集/重试/失败层」写成服务端环形缓冲，
+   * 供 /health 远程还原用户实际经历。失败静默，绝不影响播放。
+   */
+  function clientEvt(name, data) {
+    try {
+      const url = API_BASE + '/client-event'
+        + (API_KEY ? '?api_key=' + encodeURIComponent(API_KEY) : '');
+      fetch(url, {
+        method: 'POST',
+        headers: API_KEY ? { 'content-type': 'application/json', 'x-api-key': API_KEY }
+          : { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: name, data: data || null }),
+        keepalive: true,
+      }).catch(() => {});
+    } catch (e) { /* 诊断不影响播放 */ }
+  }
+
   async function api(path, opts = {}) {
     const sep = path.includes('?') ? '&' : '?';
     const url = `${API_BASE}${path}${API_KEY ? `${sep}api_key=${encodeURIComponent(API_KEY)}` : ''}`;
+    // 命中预取缓存(卡片按下时的 /episodes 预取)直接复用,不发重复请求
+    const pre = Prefetch.cachedJson(url);
+    if (pre) return pre;
     const res = await fetch(url, {
       headers: API_KEY ? { 'x-api-key': API_KEY } : {},
       ...opts,
@@ -357,6 +505,13 @@
 
   function bindCards() {
     view.querySelectorAll('.card').forEach((el) => {
+      // 按下瞬间预取剧集列表:点开弹层时 /episodes 已在预取缓存里,秒开
+      el.addEventListener('pointerdown', () => {
+        const sid = el.dataset.sid;
+        if (!sid) return;
+        Prefetch.json(`${API_BASE}/episodes?series_id=${encodeURIComponent(sid)}`
+          + `${API_KEY ? `&api_key=${encodeURIComponent(API_KEY)}` : ''}`);
+      }, { passive: true });
       el.addEventListener('click', () => {
         const title = el.querySelector('.title')?.textContent || '';
         const sid = el.dataset.sid;
@@ -468,6 +623,8 @@
       + '<h3 class="title">加载更多</h3>'
       + '<div class="tags">点击查看后续内容</div>';
     el.onclick = loadMore;
+    // 虚拟滚动:滚近「加载更多」自动翻页,点击保留为手动兜底
+    Perf.sentinel(el, loadMore);
     el.style.cursor = 'pointer';
   }
 
@@ -542,7 +699,7 @@
     }
   }
 
-  async function loadTab(tab) {
+  async function loadTab(tab, refresh = false) {
     state.tab = tab;
     state.items = [];
     document.querySelectorAll('.tab').forEach((b) => {
@@ -551,9 +708,9 @@
     view.innerHTML = '<div class="loading">加载中…</div>';
     setStatus('请求中…');
     try {
-      if (tab === 'home') await loadRank('recommend', '推荐榜');
-      else if (tab === 'rank') await renderRankPanel();
-      else if (tab === 'latest') await loadLatest('short_play', true);
+      if (tab === 'home') await loadRank('recommend', '推荐榜', false, refresh);
+      else if (tab === 'rank') await renderRankPanel(refresh);
+      else if (tab === 'latest') await loadLatest('short_play', true, refresh);
       else if (tab === 'browse') await renderBrowsePanel();
     } catch (e) {
       handleError(e);
@@ -603,8 +760,8 @@
    * 加载榜单。withChips 为真时一并渲染切换按钮 —— 榜单页需要，
    * 「推荐」tab 复用本函数但不显示按钮，故默认关闭。
    */
-  async function loadRank(board, title, withChips) {
-    const j = await api(`/rank?board=${encodeURIComponent(board)}&limit=30`);
+  async function loadRank(board, title, withChips, refresh = false) {
+    const j = await api(`/rank?board=${encodeURIComponent(board)}&limit=30${refresh ? '&refresh=true' : ''}`);
     state.items = j.items || [];
     view.innerHTML = `<div class="section-head"><h2>${esc(withChips ? '榜单' : (title || j.name || '榜单'))}</h2>
       ${withChips ? rankChipsHtml(board) : ''}
@@ -630,16 +787,16 @@
     setStatus(`${title || '榜单'} · ${state.items.length} 部`, 'ok');
   }
 
-  async function renderRankPanel() {
+  async function renderRankPanel(refresh = false) {
     // 初始选热播榜（而非推荐榜）：推荐 tab 用的就是 recommend，
     // 若这里也用 recommend，两个 tab 首屏会渲染出完全相同的内容。
     // 后端 /rank 按 board 取不同上游榜单（sub_selected_items 不同），
     // 缓存 key 也按 board 区分，因此换默认项即可让两个 tab 内容区分开。
-    await loadRank('hot', '热播榜', true);
+    await loadRank('hot', '热播榜', true, refresh);
   }
 
-  async function loadLatest(genre, onlyToday) {
-    const j = await api(`/latest?genre=${genre}&only_today=${onlyToday}&limit=60`);
+  async function loadLatest(genre, onlyToday, refresh = false) {
+    const j = await api(`/latest?genre=${genre}&only_today=${onlyToday}&limit=60${refresh ? '&refresh=true' : ''}`);
     state.items = j.items || [];
     view.innerHTML = `<div class="section-head">
         <h2>最新上架</h2>
@@ -848,7 +1005,32 @@
 
   // ---------- 播放器 ----------
   const playerEl = $('player');
-  const videoEl = $('video');
+  const videoEl = (window.createNativeVideoAdapter && window.createNativeVideoAdapter($('video'))) || $('video');
+
+  // 加载/缓冲层：换源→「加载中」,缓冲→「缓冲中」,出画→隐藏。
+  // 目的是盖掉 WebView 对无帧视频渲染的默认灰色大播放三角占位图。
+  const pLoadingEl = $('pLoading');
+  const setLoading = (txt) => {
+    if (!pLoadingEl) return;
+    pLoadingEl.hidden = false;
+    const t = pLoadingEl.querySelector('.ltxt');
+    if (t) t.textContent = txt || '加载中…';
+  };
+  // 出画判定以 timeupdate 为主（播放中每秒必触发，WebView 上比 playing/canplay 可靠），
+  // 另加 500ms 轮询兜底：只要视频在播且 readyState 足够就收起加载层。
+  videoEl.addEventListener('timeupdate', () => { if (pLoadingEl) pLoadingEl.hidden = true; });
+  videoEl.addEventListener('playing', () => { if (pLoadingEl) pLoadingEl.hidden = true; });
+  videoEl.addEventListener('canplay', () => { if (pLoadingEl) pLoadingEl.hidden = true; });
+  videoEl.addEventListener('waiting', () => setLoading('缓冲中…'));
+  videoEl.addEventListener('error', () => { if (pLoadingEl) pLoadingEl.hidden = true; });
+  setInterval(() => {
+    if (!pLoadingEl || pLoadingEl.hidden) return;
+    if (!videoEl.paused && !videoEl.ended && videoEl.readyState >= 2) pLoadingEl.hidden = true;
+  }, 500);
+
+  // 自动连播切集期间抑制原生控制层（控制台 + 中央播放/暂停键）自动弹出；
+  // 在 play() 里随每次播放入参重置。
+  let autoNextChromeSuppress = false;
 
   // 当前播放上下文：剧集列表 + 正在播的下标，供自动连播使用
   const ctx = {
@@ -865,13 +1047,32 @@
     });
   }
 
+  // 原生双槽预加载：提前把下一集装入待命槽并解出首帧；去重，避免重复 loadfile。
+  let preloadNextVid = '';
+  function preloadNextEpisode() {
+    const nxt = ctx.episodes[ctx.index + 1];
+    if (!nxt || !nxt.vid || !videoEl.native || typeof videoEl.preload !== 'function') return;
+    if (preloadNextVid === nxt.vid) return;
+    preloadNextVid = nxt.vid;
+    videoEl.preload(`${API_BASE}/stream?vid=${encodeURIComponent(nxt.vid)}&api_key=${encodeURIComponent(API_KEY)}`);
+  }
+  // 剩余 5 秒开始把下一集预加载到原生待命槽，就绪后切集无缝。
+  videoEl.addEventListener('timeupdate', () => {
+    if (!videoEl.native) return;
+    const dur = videoEl.duration, cur = videoEl.currentTime;
+    if (dur > 0 && dur - cur <= 5 && dur - cur > 0.05) preloadNextEpisode();
+  });
+
   /** 预热下一集：后台解密落盘，播完切集即可秒开。失败静默，不影响当前播放。 */
   function prewarmNext() {
     const nxt = ctx.episodes[ctx.index + 1];
     if (!nxt || !nxt.vid) return;
-    fetch(`${API_BASE}/prewarm?vid=${encodeURIComponent(nxt.vid)}`
+    fetch(`${API_BASE}/prewarm?vid=${encodeURIComponent(nxt.vid)}${videoEl.native ? '&native=1' : ''}`
       + `${API_KEY ? `&api_key=${encodeURIComponent(API_KEY)}` : ''}`)
       .catch(() => { /* 预热失败无所谓，播放时照常下载 */ });
+    // 客户端预加载:首段 128KB 先行,CDN/服务端缓存热好,切集更快出画
+    Prefetch.videoRange(`${API_BASE}/stream?vid=${encodeURIComponent(nxt.vid)}`
+      + `${API_KEY ? `&api_key=${encodeURIComponent(API_KEY)}` : ''}`);
   }
 
   /**
@@ -1016,6 +1217,7 @@
       // 封面与总集数：供历史/收藏列表展示（不存 vid，避免上游变动后失效）
       ctx.cover = meta.cover || (findCardCover(seriesId) || '');
       ctx.total = eps.length;
+      clientEvt('open_series', { sid: String(seriesId).slice(-8), title: String(ctx.title).slice(0, 40), eps: eps.length });
       $('pTitle').textContent = ctx.title;
       buildEpGrid(eps);
       closeEpCard();
@@ -1081,19 +1283,42 @@
    * 集数很多时（100+）由 CSS 控制卡片内滚动，不撑破播放器弹层。
    */
   function buildEpGrid(eps) {
-    $('pEpGrid').innerHTML = eps.map((e, i) =>
-      `<button class="epx" data-pos="${i}" data-vid="${esc(e.vid)}"
-         title="${esc(e.title || `第${e.index}集`)}">${e.index || i + 1}</button>`).join('');
-    $('pEpGrid').querySelectorAll('.epx').forEach((b) => {
+    // 虚拟滚动分片:每次只渲染 CHUNK 个集数按钮,滚到片尾哨兵再补下一片;
+    // 100+ 集的剧不再一次性铺满 DOM。补片时同步当前集选中态。
+    const CHUNK = 120;
+    const grid = $('pEpGrid');
+    grid.innerHTML = '';
+    let rendered = 0;
+    const sentinel = document.createElement('div');
+    sentinel.className = 'ep-sentinel';
+    const bindEpBtn = (b) => {
       b.addEventListener('click', () => {
         const pos = Number(b.dataset.pos);
         closeEpCard();
         playAt(pos);
       });
-    });
+    };
+    const appendChunk = () => {
+      const slice = eps.slice(rendered, rendered + CHUNK);
+      if (!slice.length) { sentinel.remove(); return; }
+      const tpl = document.createElement('template');
+      tpl.innerHTML = slice.map((e, k) => {
+        const i = rendered + k;
+        return `<button class="epx${i === ctx.index ? ' on' : ''}" data-pos="${i}" data-vid="${esc(e.vid)}"
+         title="${esc(e.title || `第${e.index}集`)}">${e.index || i + 1}</button>`;
+      }).join('');
+      tpl.content.querySelectorAll('.epx').forEach(bindEpBtn);
+      grid.insertBefore(tpl.content, sentinel);
+      rendered += slice.length;
+      if (rendered < eps.length) Perf.sentinel(sentinel, appendChunk);
+      else sentinel.remove();
+    };
+    grid.appendChild(sentinel);
+    appendChunk();
   }
 
   function openPlayer({ vid }, title) {
+    clientEvt('open_player', { vid: String(vid || '').slice(-8), title: String(title || '').slice(0, 40) });
     ctx.seriesId = ''; ctx.title = title || '播放';
     ctx.episodes = []; ctx.index = -1;
     ctx.cover = ''; ctx.total = 0; ctx.copyright = '';
@@ -1115,7 +1340,7 @@
    * 播放剧集中的第 pos 集。
    * 统一入口：手动点集按钮与自动连播都走这里，保证索引状态一致。
    */
-  async function playAt(pos) {
+  async function playAt(pos, opts) {
     const e = ctx.episodes[pos];
     if (!e || !e.vid) { toast('该集暂不可播放'); return; }
     markEp(pos);
@@ -1124,7 +1349,7 @@
     // 回落到 pos+1，保证历史里能对上「继续播放」的集。
     recordHistory(pos, e);
     // 不传集名：状态栏不再显示集数，集数由左侧集数按钮承载
-    await play(e.vid);
+    await play(e.vid, opts);
     updatePMeta();
     prewarmNext();
   }
@@ -1228,6 +1453,7 @@
   /** 真正的播放故障（取流失败、网络中断等）：状态栏 + 重试按钮，不弹 toast。 */
   function showPlaybackError() {
     if (failureShown) return;
+    clientEvt('error_layer', { vid: String(currentVid || '').slice(-8), native: !!(videoEl && videoEl.native) });
     failureShown = true;
     $('pStatus').textContent = '播放失败，可点重试';
     $('pStatus').classList.add('err');
@@ -1347,7 +1573,98 @@
    * 先问服务端片源情况，再结合「有没有画面」定类型，
    * 避免把 5xx / 网络问题误报成「编码不支持」（两者都会报 SRC_NOT_SUPPORTED）。
    */
+  /**
+   * BVC2（VVC）集的自动转码兜底：让服务端把本集转成 H.264 后照常播放。
+   * 首次点开约等 1-2 分钟（转码一次后缓存秒开）；环境没有 ffmpeg 时
+   * 返回 false，退回原来的「不支持」提示。
+   */
+  async function tryAutoTranscode(vid) {
+    let start = null;
+    try {
+      start = await api('/transcode/start', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ vid }),
+      });
+    } catch {
+      return false;   // 503 NO_FFMPEG / 网络不通 → 原提示
+    }
+    if (!start || (start.state !== 'transcoding' && start.state !== 'done')) return false;
+    if (start.state === 'done') { play(vid); return true; }
+    $('pStatus').textContent = '本集是 H.266（VVC）片源，服务端转码中，首次约 1-2 分钟…';
+    $('pStatus').classList.remove('err');
+    while (true) {
+      await new Promise((r) => setTimeout(r, 3000));
+      if (currentVid !== vid) return true;   // 用户已切集：后台继续转，这边不用管
+      let st = null;
+      try {
+        st = await api(`/transcode/status?vid=${encodeURIComponent(vid)}`);
+      } catch {
+        return false;
+      }
+      if (!st) return false;
+      if (st.state === 'done') { play(vid); return true; }
+      if (st.state === 'failed') return false;
+      // transcoding / idle：继续轮询
+    }
+  }
+
+  // ---------- 原生播放器自动重试（多层保底） ----------
+  // 取流失败多是上游按「播放身份」软限流（服务端会自动换身份重试），客户端
+  // 再兜 5 层：2s → 5s → 10s → 20s → 40s，状态栏显示倒计时；全用尽才盖
+  // 「播放失败，可点重试」层。
+  const NATIVE_RETRY_DELAYS = [2000, 5000, 10000, 20000, 40000];
+  let nativeRetryTimer = 0;
+  let nativeRetryCount = 0;
+  let nativeRetryVid = '';
+  let nativeRetryUntil = 0;
+
+  /** 清掉待执行的自动重试（切集、手动重试、停止播放时调用）。 */
+  function cancelNativeRetry() {
+    if (nativeRetryTimer) { clearTimeout(nativeRetryTimer); nativeRetryTimer = 0; }
+  }
+
+  /**
+   * 原生播放器失败后自动重试：按 NATIVE_RETRY_DELAYS 递进，状态栏显示倒计时。
+   * 同一集的重试次数记在 nativeRetryCount 上，切集才清零。
+   */
+  function scheduleNativeRetry(vid) {
+    if (nativeRetryTimer) return;      // 已经排好，别重复排
+    if (currentVid !== vid) return;    // 期间已切到别的集
+    const delay = NATIVE_RETRY_DELAYS[nativeRetryCount];
+    if (delay === undefined) { clientEvt('retry_exhausted', { vid: String(vid).slice(-8) }); showPlaybackError(); return; }
+    nativeRetryCount += 1;
+    nativeRetryUntil = Date.now() + delay;
+    clientEvt('retry_scheduled', { n: nativeRetryCount, delay: delay, vid: String(vid).slice(-8) });
+    $('pStatus').classList.add('err');
+    const tick = () => {
+      if (currentVid !== vid) { nativeRetryTimer = 0; return; }
+      const left = Math.ceil((nativeRetryUntil - Date.now()) / 1000);
+      if (left > 0) {
+        $('pStatus').textContent = '取流失败，' + left + ' 秒后自动重试（第 '
+          + nativeRetryCount + '/' + NATIVE_RETRY_DELAYS.length + ' 次）';
+        nativeRetryTimer = setTimeout(tick, 300);
+        return;
+      }
+      nativeRetryTimer = 0;
+      clientEvt('retry_fire', { n: nativeRetryCount, vid: String(vid).slice(-8) });
+      play(vid);
+    };
+    tick();
+  }
+
+  // 网络恢复立刻抢一步：Wi-Fi 短暂中断时不必等满 40 秒那一层。
+  window.addEventListener('online', () => {
+    if (!nativeRetryTimer) return;   // 没有待执行的重试，不用管
+    nativeRetryUntil = Date.now();    // 让倒计时立刻归零，下一拍就重取
+  });
   async function handlePlaybackError(vid) {
+    if (videoEl.native) {
+      // 原生播放器取流失败：服务端已会自动换身份重试，客户端再兜几层自动重试，
+      // 别把用户停在失败层逼他退出重进（联播断流就是这么被放大的）。
+      scheduleNativeRetry(vid);
+      return;
+    }
     if (diagnosing) return;
     diagnosing = true;
     const cause = await diagnosePlaybackFailure(vid);
@@ -1355,6 +1672,9 @@
     if (currentVid !== vid) { diagnosing = false; return; }
     if (cause === 'bvc2') {
       diagnosing = false;
+      const ok = await tryAutoTranscode(vid);
+      if (ok) return;
+      if (currentVid !== vid) return;
       showUnsupported('bvc2');
       return;
     }
@@ -1375,6 +1695,7 @@
 
   /** 黑屏检测：进度条在走、videoWidth 却为 0，说明这路编码解不了。 */
   function checkCodec() {
+    if (videoEl.native) return;
     if (codecChecked) return;
     if (videoEl.videoWidth > 0) { codecChecked = true; return; }   // 解码正常
     // 连 H.264 都不支持的老浏览器不在这里报，交给统一失败路径
@@ -1383,9 +1704,13 @@
     showUnsupported('hevc');
   }
 
-  async function play(vid) {
+  async function play(vid, opts) {
     if (!vid) return;
+    autoNextChromeSuppress = !!(opts && opts.auto);
+    cancelNativeRetry();
+    if (nativeRetryVid !== vid) { nativeRetryVid = vid; nativeRetryCount = 0; }
     currentVid = vid;
+    clientEvt('play', { vid: String(vid).slice(-8), series: String(ctx.seriesId || '').slice(-8), idx: ctx.index, native: !!(videoEl && videoEl.native) });
     hideUnsupported();   // 换集先收起上一集的「不支持」说明
     failureShown = false;
     codecChecked = false;   // 每集都重新判定，否则第 2 集换源后不会再检测黑屏
@@ -1394,7 +1719,10 @@
     $('pRetryBtn').hidden = true;
     // <video> 无法带自定义头，密钥走查询参数
     const url = `${API_BASE}/stream?vid=${encodeURIComponent(vid)}&api_key=${encodeURIComponent(API_KEY)}`;
+    const nativeReady = !!(videoEl.native && typeof videoEl.isPreloadReady === 'function' && videoEl.isPreloadReady(url));
+    preloadNextVid = '';
     videoEl.src = url;
+    if (!nativeReady) setLoading('加载中…');
     try {
       await videoEl.play();
       // 这里刻意不写集数：集数已由左侧「集数按钮」承载，
@@ -1417,6 +1745,7 @@
   // 播完自动播下一集
   const setPStatus = (t) => { $('pStatus').textContent = t; };
   videoEl.addEventListener('ended', () => {
+    clientEvt('ended', { idx: ctx.index, total: ctx.episodes.length, autoNext: !!ctx.autoNext, series: String(ctx.seriesId || '').slice(-8) });
     if (!ctx.autoNext) { setPStatus('播放结束（连播已关闭）'); return; }
     if (!ctx.episodes.length) { setPStatus('播放结束'); return; } // 单集，无下一集
     const next = ctx.index + 1;
@@ -1425,9 +1754,8 @@
       toast('已播完最后一集');
       return;
     }
-    setPStatus('即将播放下一集…');
-    toast(`即将播放第 ${ctx.episodes[next].index} 集`, 1600);
-    playAt(next);
+    setPStatus('');
+    playAt(next, { auto: true });
   });
 
   // 连播开关
@@ -1537,6 +1865,7 @@
       closeAllAttachedCards(epCard); // 互斥：开本卡前关掉下载/其他季卡片
       epCard.hidden = false;
       placeEpCard();
+      Perf.sweepSoon(); // 展开后立即判定分片哨兵(此时没有滚动事件)
     }
     // 供 openSeries / openPlayer / pClose 等处调用
     closeEpCard = () => { epCard.hidden = true; };
@@ -2192,6 +2521,331 @@
     if (e.key === 'Escape' && !libModal.hidden) libModal.hidden = true;
   });
 
+  // ---------- APK 原生模式：仿红果全屏沉浸播放器 ----------
+  // 触发条件：MainActivity 给 WebView UA 追加 HongGuoNative/1.0。
+  // 原生模式下：视频去原生 controls，改用自制控制层（点按显隐、3 秒自动收起、
+  // 暂停时常驻）；上滑=下一集，下滑=退出播放器；选集/连播/关闭全部转发到
+  // 桌面版同一套按钮，保持单一事实来源。桌面浏览器 UA 不含标记，整块跳过。
+  const NATIVE = /HongGuoNative/.test(navigator.userAgent);
+  if (NATIVE) {
+    document.body.classList.add('native');
+    videoEl.removeAttribute('controls');
+
+    // 「制作方/简介/关联剧集/收藏」原本住在被 CSS 隐藏的 modal-head 标题行里，
+    // 原生模式下把它们整体挪进控制层顶栏右侧。按钮本体（id/事件/数据装载）
+    // 不动，气泡与关联剧集卡片仍以按钮为锚点定位，桌面单一事实来源保持不变。
+    {
+      const fpTopRow = document.querySelector('#fpChrome .fp-top');
+      if (fpTopRow) {
+        const grp = document.createElement('span');
+        grp.className = 'fp-headbtns';
+        for (const id of ['pMakerBtn', 'pInfoBtn', 'pRelBtn', 'pFavBtn']) {
+          const b = $(id);
+          if (b) grp.appendChild(b);
+        }
+        fpTopRow.appendChild(grp);
+      }
+    }
+
+    const chrome = $('fpChrome');
+    const fpEp = $('fpEp');
+    const fpBig = $('fpBig');
+    const fpTime = $('fpTime');
+    const fpBar = $('fpBar');
+    const fpBarFill = $('fpBarFill');
+    const fpBarBuf = $('fpBarBuf');
+    const fpAuto = $('fpAuto');
+    chrome.hidden = false;
+
+    let chromeShown = false;
+    let hideTimer = null;
+    function fpHide() {
+      chromeShown = false;
+      chrome.classList.remove('show');
+      const pop = $('fpSpeedPop');
+      if (pop) pop.hidden = true;
+      if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+    }
+    function fpShow() {
+      // 「不支持」覆盖层打开时控制层没有意义，保持收起
+      if (!$('pUnsupported').hidden) { fpHide(); return; }
+      chromeShown = true;
+      chrome.classList.add('show');
+      if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+      // 播放中 3 秒自动收起；暂停时常驻
+      if (!videoEl.paused) {
+        hideTimer = setTimeout(fpHide, 3000);
+      }
+    }
+
+    // 集数变化（连播/手选）同步顶部标签：监听集数按钮文字节点
+    new MutationObserver(() => { fpEp.textContent = $('pEpLabel').textContent; })
+      .observe($('pEpLabel'), { childList: true, characterData: true, subtree: true });
+    // 连播开关文字变化同步底部按钮
+    new MutationObserver(() => { fpAuto.textContent = $('autoNextBtn').textContent; })
+      .observe($('autoNextBtn'), { childList: true, characterData: true, subtree: true });
+    // 播放器每次打开：同步一次并显示控制层
+    new MutationObserver(() => {
+      playerOpenForChrome = !playerEl.hidden;
+      if (!playerEl.hidden) {
+        fpEp.textContent = $('pEpLabel').textContent || '选集播放';
+        autoNextChromeSuppress = false;
+        fpShow();
+      }
+      pushChrome();
+    }).observe(playerEl, { attributes: true, attributeFilter: ['hidden'] });
+
+    const fmt = (t) => {
+      if (!Number.isFinite(t)) return '00:00';
+      t = Math.max(0, Math.round(t));
+      return String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0');
+    };
+    let seeking = false;
+    videoEl.addEventListener('timeupdate', () => {
+      if (seeking) return;
+      const d = videoEl.duration, c = videoEl.currentTime;
+      if (d > 0) fpBarFill.style.width = ((c / d) * 100).toFixed(2) + '%';
+      fpTime.textContent = fmt(c) + ' / ' + fmt(d);
+      try {
+        const b = videoEl.buffered;
+        if (b.length) fpBarBuf.style.width = ((b.end(b.length - 1) / (d || 1)) * 100).toFixed(2) + '%';
+      } catch { /* 忽略 */ }
+    });
+    // 中央大按钮：始终随状态显示（播放中=暂停键 ❚❚，暂停=播放键 ▶），点按切换
+    videoEl.addEventListener('pause', () => {
+      fpBig.hidden = false; fpBig.textContent = '▶';
+      // 自动连播到下一集：原生适配器在 ended 之前会先发 pause，且换集缓冲期也可能报暂停，
+      // 这些都不是用户主动暂停 —— 控制层与暂停键一律不弹，只保留下一集提示。
+      if (autoNextChromeSuppress) { fpHide(); return; }
+      if (videoEl.ended && ctx.autoNext && ctx.episodes.length && ctx.index + 1 < ctx.episodes.length) {
+        fpHide();
+        return;
+      }
+      fpShow();
+    });
+    videoEl.addEventListener('playing', () => {
+      fpBig.hidden = false; fpBig.textContent = '❚❚';
+      // 自动连播的新集开始播放：不弹控制层/暂停键，本次抑制到此结束，之后恢复常规显隐
+      if (autoNextChromeSuppress) { autoNextChromeSuppress = false; fpHide(); return; }
+      fpShow();
+    });
+    fpBig.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (videoEl.paused) videoEl.play(); else videoEl.pause();
+    });
+
+    // 倍速（红果式选项浮层）：videoEl 为同一元素，换集/换剧后倍速保持
+    const fpSpeed = $('fpSpeed');
+    const fpSpeedPop = $('fpSpeedPop');
+    const syncSpeedBtn = () => {
+      const r = videoEl.playbackRate;
+      fpSpeed.textContent = r === 1 ? '倍速' : (r + 'x');
+      fpSpeedPop.querySelectorAll('button[data-rate]').forEach((b) =>
+        b.classList.toggle('on', parseFloat(b.dataset.rate) === r));
+    };
+    fpSpeed.addEventListener('click', (e) => { e.stopPropagation(); fpSpeedPop.hidden = !fpSpeedPop.hidden; });
+    fpSpeedPop.addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-rate]');
+      if (!b) return;
+      e.stopPropagation();
+      videoEl.playbackRate = parseFloat(b.dataset.rate);
+      fpSpeedPop.hidden = true;
+      syncSpeedBtn();
+    });
+    syncSpeedBtn();
+
+    // 进度条拖动/点按跳转：pointer 事件同时覆盖触摸与鼠标
+    const seekTo = (clientX) => {
+      const r = fpBar.getBoundingClientRect();
+      if (!r.width) return;
+      const f = Math.min(1, Math.max(0, (clientX - r.left) / r.width));
+      if (Number.isFinite(videoEl.duration) && videoEl.duration > 0) {
+        videoEl.currentTime = f * videoEl.duration;
+        fpBarFill.style.width = (f * 100).toFixed(2) + '%';
+        fpTime.textContent = fmt(videoEl.currentTime) + ' / ' + fmt(videoEl.duration);
+      }
+    };
+    fpBar.addEventListener('pointerdown', (e) => { seeking = true; e.stopPropagation(); seekTo(e.clientX); });
+    fpBar.addEventListener('pointermove', (e) => { if (seeking) { e.stopPropagation(); seekTo(e.clientX); } });
+    fpBar.addEventListener('pointerup', () => { seeking = false; });
+    fpBar.addEventListener('pointercancel', () => { seeking = false; });
+
+    // 底部/顶部按钮复用桌面版逻辑（单一事实来源）
+    $('fpEpBtn').addEventListener('click', (e) => { e.stopPropagation(); $('pEpBtn').click(); });
+    $('fpBack').addEventListener('click', (e) => { e.stopPropagation(); $('pClose').click(); });
+    fpAuto.addEventListener('click', (e) => { e.stopPropagation(); $('autoNextBtn').click(); });
+
+    // 横竖屏切换（仿红果播放器右下角全屏按钮）：
+    // 桥对象 HGApp 由 MainActivity 注入，桌面/无桥环境按钮保持隐藏。
+    const fpRot = $('fpRot');
+    if (window.HGApp && window.HGApp.toggleOrientation) {
+      fpRot.hidden = false;
+      fpRot.addEventListener('click', (e) => {
+        e.stopPropagation();
+        try { window.HGApp.toggleOrientation(); } catch { /* 桥异常忽略 */ }
+      });
+      // 随方向同步图标翻转与提示文字（横屏时按钮呈「切回竖屏」状）
+      const syncRot = () => {
+        const land = window.innerWidth > window.innerHeight;
+        fpRot.classList.toggle('land', land);
+        fpRot.title = land ? '竖屏播放' : '横屏播放';
+      };
+      window.addEventListener('orientationchange', syncRot);
+      window.addEventListener('resize', syncRot);
+      syncRot();
+    }
+
+    // 沉浸态联动：底部手势条/状态栏默认显示，仅「播放器打开 && 横屏」时隐藏。
+    // 播放器开关与旋转都会经 HGApp.setImmersive 上报原生。
+    let playerOpenForChrome = false;
+    const pushChrome = () => {
+      const on = playerOpenForChrome && window.innerWidth > window.innerHeight;
+      try { if (window.HGApp && window.HGApp.setImmersive) window.HGApp.setImmersive(on); } catch { /* 桥异常忽略 */ }
+    };
+    window.addEventListener('orientationchange', pushChrome);
+    window.addEventListener('resize', pushChrome);
+
+    // 系统返回键分级处理（MainActivity 经 evaluateJavascript 调用）：
+    // 播放器打开 → 等效下滑退出（关闭播放器并暂停）；
+    // 其它弹层/悬浮卡片 → 逐层关闭；
+    // 都没有 → 返回 false，由原生决定（连按两次退出）。
+    window.HGBack = () => {
+      if (!$('player').hidden) { $('pClose').click(); return true; }
+      for (const id of ['dlModal', 'libModal', 'dlProgModal', 'keyModal', 'shareModal']) {
+        const m = $(id);
+        if (m && !m.hidden) { m.hidden = true; return true; }
+      }
+      for (const id of ['pEpCard', 'seasonCard', 'pMakerPop', 'pInfoPop']) {
+        const el = $(id);
+        if (el && !el.hidden) { el.hidden = true; return true; }
+      }
+      return false;
+    };
+
+    // 触控手势（仿红果）：点按=显隐控制层；
+    // 上滑=下一集、下滑=上一集（跟手滑动：当前画面随手指移动，相邻集封面
+    // 从底部/顶部跟入，松手超过阈值完成切换，否则弹回）；退出走返回键/左上‹。
+    let ts = null;
+    let swipeAnim = false;
+    const box = document.querySelector('.video-box');
+    const swipeLayer = $('fpSwipe');
+    const setSwipeTransform = (t, animate) => {
+      box.classList.toggle('slide-anim', !!animate);
+      box.style.transform = t === 0 ? '' : 'translateY(' + t + 'px)';
+      if (swipeLayer) swipeLayer.style.transform = t === 0 ? '' : 'translateY(' + t + 'px)';
+    };
+    const prepareNextPreview = () => {
+      if (!swipeLayer) return;
+      const next = ctx.index + 1;
+      if (!ctx.episodes.length || next >= ctx.episodes.length) return;
+      preloadNextEpisode();
+      const img = swipeLayer.querySelector('img');
+      if (img) img.src = ctx.cover || '';
+      const label = swipeLayer.querySelector('.slabel');
+      if (label) label.textContent = '第 ' + (ctx.episodes[next].index || next + 1) + ' 集 · ' + (ctx.title || '');
+      swipeLayer.classList.add('on');
+    };
+    const preparePrevPreview = () => {
+      if (!swipeLayer) return;
+      const prev = ctx.index - 1;
+      if (prev < 0) return;
+      const img = swipeLayer.querySelector('img');
+      if (img) img.src = ctx.cover || '';
+      const label = swipeLayer.querySelector('.slabel');
+      if (label) label.textContent = '第 ' + (ctx.episodes[prev].index || prev + 1) + ' 集 · ' + (ctx.title || '');
+      swipeLayer.classList.add('from-top');
+      swipeLayer.classList.add('on');
+    };
+    const finishSwipe = (fn) => {
+      setTimeout(() => {
+        if (swipeLayer) swipeLayer.classList.remove('on', 'from-top');
+        setSwipeTransform(0, false);
+        if (videoEl.setBoundsFrozen) videoEl.setBoundsFrozen(false);
+        swipeAnim = false;
+        if (fn) fn();
+      }, 280);
+    };
+    box.addEventListener('touchstart', (e) => {
+      if (e.target.closest('.fp-top, .fp-bottom, .fp-big') || e.target.closest('.unsupported')) { ts = null; return; }
+      const t = e.touches[0];
+      ts = { x: t.clientX, y: t.clientY, t: Date.now(), dx: 0, dy: 0 };
+    }, { passive: true });
+    box.addEventListener('touchmove', (e) => {
+      // 全屏播放区内禁止页面滚动/下拉刷新
+      if (!ts) return;
+      e.preventDefault();
+      const t = e.touches[0];
+      ts.dx = t.clientX - ts.x; ts.dy = t.clientY - ts.y;
+      // 上滑意图一出现就预加载下一集（无需等松手）
+      if (ts.dy < -8 && Math.abs(ts.dy) > Math.abs(ts.dx)) preloadNextEpisode();
+      // 纵向位移主导时进入跟手滑动模式
+      if (!swipeAnim && Math.abs(ts.dy) > 14 && Math.abs(ts.dy) > Math.abs(ts.dx) * 1.5) {
+        swipeAnim = true;
+        if (videoEl.setBoundsFrozen) videoEl.setBoundsFrozen(true);
+        fpHide();
+        if (ts.dy < 0) prepareNextPreview(); else preparePrevPreview();
+      }
+      if (swipeAnim) setSwipeTransform(ts.dy, false);
+    }, { passive: false });
+    box.addEventListener('touchcancel', () => {
+      if (swipeAnim) finishSwipe();
+      ts = null;
+    });
+    box.addEventListener('touchend', (e) => {
+      if (!ts) return;
+      if (e.target.closest('.fp-top, .fp-bottom, .fp-big') || e.target.closest('.unsupported')) { ts = null; return; }
+      const t = e.changedTouches[0];
+      const dx = t.clientX - ts.x, dy = t.clientY - ts.y;
+      const dur = Date.now() - ts.t;
+      const next = ctx.index + 1;
+      const hasNext = ctx.episodes.length && next < ctx.episodes.length;
+      const vertical = Math.abs(dy) > 60 && Math.abs(dy) > Math.abs(dx) * 1.5;
+      if (swipeAnim) {
+        // 跟手模式：松手时按位移决定「滑走」还是「弹回」
+        const h = box.offsetHeight || 1;
+        const commit = Math.abs(dy) > Math.max(110, h * 0.22);
+        ts = null;
+        if (dy < 0) {
+          if (commit && hasNext) {
+            setSwipeTransform(-h, true);
+            finishSwipe(() => { playAt(next); });
+          } else {
+            setSwipeTransform(0, true);
+            finishSwipe(() => { if (!hasNext) toast('已经是最后一集了'); });
+          }
+        } else {
+          const prev = ctx.index - 1;
+          const hasPrev = prev >= 0;
+          if (commit && hasPrev) {
+            setSwipeTransform(h, true);
+            finishSwipe(() => { playAt(prev); });
+          } else {
+            setSwipeTransform(0, true);
+            finishSwipe(() => { if (!hasPrev) toast('已经是第一集了'); });
+          }
+        }
+        return;
+      }
+      ts = null;
+      // 未进入跟手模式的快速轻扫：保留旧行为（无跟手预览）
+      if (vertical) {
+        if (dy < 0) {
+          if (hasNext) { preloadNextEpisode(); playAt(next); }
+          else toast('已经是最后一集了');
+        } else {
+          const prev = ctx.index - 1;
+          if (prev >= 0) { playAt(prev); }
+          else toast('已经是第一集了');
+        }
+        return;
+      }
+      // 短按（未拖动）= 切换控制层；用户主动点按表示要看控制台，取消自动连播抑制
+      if (dur < 400 && Math.abs(dx) < 12 && Math.abs(dy) < 12) {
+        if (chromeShown) fpHide(); else { autoNextChromeSuppress = false; fpShow(); }
+      }
+    });
+  }
+
   // ---------- 网页全屏 ----------
   // 只把播放器卡片铺满浏览器视口，不调用 requestFullscreen()。
   // 原因：原生全屏会隐藏标签栏、且系统 Esc 直接退出全屏（我们的 Esc 还要
@@ -2621,6 +3275,33 @@
       ensureKey(false);
       return;
     }
-    loadTab('home');
+  // ---- 下拉刷新：列表页顶部下拉约 90px 触发，服务端绕缓存拉最新榜单 ----
+  // 触发条件：无弹层打开、单指、页面滚动位置在顶部、纵向位移显著大于横向。
+  // passive 监听不阻断原生滚动；触发后由 loadTab 重绘给出反馈。
+  let pullY0 = 0, pullX0 = 0, pullFired = false;
+  document.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1) { pullY0 = 0; pullFired = true; return; }
+    pullY0 = e.touches[0].clientY;
+    pullX0 = e.touches[0].clientX;
+    pullFired = false;
+  }, { passive: true });
+  document.addEventListener('touchmove', (e) => {
+    if (pullFired || pullY0 === 0) return;
+    if (document.querySelector('.modal:not([hidden])')) { pullFired = true; return; }
+    const se = document.scrollingElement || document.documentElement;
+    if ((se.scrollTop || 0) > 0) return;
+    const dy = e.touches[0].clientY - pullY0;
+    const dx = Math.abs(e.touches[0].clientX - pullX0);
+    if (dy > 90 && dy > dx * 1.5) {
+      pullFired = true;
+      setStatus('下拉刷新…');
+      loadTab(state.tab, true);
+    }
+  }, { passive: true });
+  const pullReset = () => { pullY0 = 0; };
+  document.addEventListener('touchend', pullReset, { passive: true });
+  document.addEventListener('touchcancel', pullReset, { passive: true });
+
+  loadTab('home', false);
   })();
 })();

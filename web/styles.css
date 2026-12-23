@@ -1,4 +1,4 @@
-/* 红果短剧 · 网页版 —— 样式
+/* 果壳剧场 —— 样式
    设计取向：暗色为主、卡片式剧集网格、粘性顶栏、移动端优先且桌面端自适应。 */
 
 :root {
@@ -1293,6 +1293,474 @@ body {
 .share-ops { justify-content: flex-end; flex-wrap: wrap; }
 #shareGo:disabled { opacity: .55; cursor: default; }
 
+
+/* ---------- 性能层配套样式(懒加载 / 虚拟滚动 / 平板手机适配) ---------- */
+/* 懒加载占位:data-src 未加载时不显示 alt 文本,底色同海报兜底 */
+img[data-src] { color: transparent; background: var(--bg-elev2); }
+/* 选集网格分片哨兵:不占视觉空间 */
+.ep-sentinel { height: 1px; }
+/* 触屏:去点击高亮、防双击缩放误触 */
+html { -webkit-tap-highlight-color: transparent; }
+.tab, .chip, .card, .epx, .icon-btn, .mini-btn, .info-btn, .search-btn, .ep-card-x {
+  touch-action: manipulation;
+}
+/* 滚动容器:滚到头不再带动整页回弹 */
+.view, .modal-card, .ep-grid { overscroll-behavior: contain; }
+/* 刘海屏安全区:横屏左右留白,底部状态栏不被手势条压住 */
+.topbar {
+  padding-left: max(12px, env(safe-area-inset-left));
+  padding-right: max(12px, env(safe-area-inset-right));
+}
+.statusbar { padding-bottom: max(6px, env(safe-area-inset-bottom)); }
+/* 手机:主要点击目标至少 40px 高 */
+@media (pointer: coarse) {
+  .tab { min-height: 40px; }
+  .icon-btn { min-width: 40px; min-height: 40px; }
+  .mini-btn { min-height: 36px; }
+}
+/* 平板(触屏+宽屏):更大的卡片与更宽松的选集网格 */
+@media (min-width: 768px) and (pointer: coarse) {
+  .grid { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 22px 18px; }
+  .card .title { font-size: 15px; }
+  .tab { min-height: 42px; padding: 0 16px; font-size: 15px; }
+  .ep-grid { grid-template-columns: repeat(6, minmax(44px, 1fr)); max-height: 52vh; }
+  .epx { height: 40px; font-size: 14px; }
+}
+
+/* ============ APK 原生模式：全屏沉浸播放器（仿红果） ============
+   触发条件：MainActivity 给 WebView UA 追加 HongGuoNative/1.0，
+   app.js 检测到后给 body 加 .native。桌面浏览器 UA 不含该标记，
+   以下规则全部不生效，网页版行为零改动。 */
+
+/* 首页底部状态条：自服务后「API 地址 / 修改」对使用者无意义，整体隐藏 */
+body.native footer.statusbar { display: none; }
+
+/* 播放器弹层 → 铺满视口的全屏黑底沉浸层 */
+body.native #player {
+  padding: 0;
+  background: #000;
+  backdrop-filter: none;
+  place-items: stretch;
+}
+body.native #player .modal-card {
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  overflow: hidden;
+  background: #000;
+  display: flex;
+  flex-direction: column;
+}
+body.native #player .modal-head,
+body.native #player .player-foot { display: none; }
+body.native #player .video-box {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  max-height: none;
+  aspect-ratio: auto;
+  border-radius: 0;
+}
+body.native #player .video-box video { object-fit: contain; }
+
+/* The native video surface is behind WebView; keep all HTML controls above it. */
+html.native-playing, body.native-playing { background: transparent !important; }
+body.native-playing > :not(#player):not(#toast):not(script) { visibility: hidden; }
+body.native-playing #player,
+body.native-playing #player .modal-card,
+body.native-playing #player .video-box { background: transparent; }
+body.native-playing #video { opacity: 0; }
+
+/* 自制控制层：顶部「‹ 第N集」+ 底部细进度条（红果式，点按显隐） */
+#fpChrome {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  opacity: 0;
+  transition: opacity .22s;
+  pointer-events: none;
+}
+#fpChrome.show { opacity: 1; }
+/* 容器本身永远不拦截触摸（inset:0 会挡住全屏手势），
+   只有顶栏/底栏/中央播放按钮在显示时接收指针事件，
+   其余区域的 touch 全部穿透到 .video-box 供手势层判断。 */
+#fpChrome.show .fp-top,
+#fpChrome.show .fp-bottom,
+#fpChrome.show .fp-big { pointer-events: auto; }
+.fp-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  background: linear-gradient(rgba(0, 0, 0, .72), transparent);
+  color: #fff;
+  font-size: 16px;
+  font-weight: 600;
+}
+.fp-bottom {
+  padding: 8px 14px calc(10px + env(safe-area-inset-bottom));
+  background: linear-gradient(transparent, rgba(0, 0, 0, .72));
+}
+.fp-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 8px;
+  color: #fff;
+}
+.fp-btn {
+  padding: 6px 14px;
+  border: none;
+  background: transparent;
+  color: #fff;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.fp-time {
+  font-size: 12px;
+  color: rgba(255, 255, 255, .85);
+  font-variant-numeric: tabular-nums;
+}
+#fpBar {
+  position: relative;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, .25);
+  touch-action: none;
+}
+#fpBarBuf {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, .35);
+}
+#fpBarFill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0;
+  border-radius: 2px;
+  background: var(--brand);
+}
+#fpBarFill::after {
+  content: '';
+  position: absolute;
+  right: -7px;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  margin-top: -7px;
+  border-radius: 50%;
+  background: var(--brand);
+}
+.fp-big {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 72px;
+  height: 72px;
+  margin: -36px 0 0 -36px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, .5);
+  color: #fff;
+  font-size: 30px;
+  line-height: 1;
+  cursor: pointer;
+}
+.fp-big[hidden] { display: none; }
+
+/* 选集卡片：原生模式下贴底成抽屉（桌面仍为悬浮卡片） */
+body.native #player .ep-card {
+  left: 0 !important;
+  right: 0;
+  top: auto !important;
+  bottom: 0;
+  width: 100%;
+  max-width: none;
+  border-radius: 16px 16px 0 0;
+  border-bottom: none;
+  padding: 12px 12px calc(12px + env(safe-area-inset-bottom));
+}
+body.native #player .ep-grid { max-height: 60vh; }
+
+/* ---------- 横竖屏适配（完全参考红果 app） ----------
+   视频两种方向都由 object-fit:contain 在黑底中居中（上面已实现）；
+   这里补：旋转按钮形态、控制层在横屏下的贴边与刘海安全区、
+   首页卡片在平板上的列宽（竖屏列少卡大、横屏列多卡小，红果式）。 */
+
+/* 旋转按钮：横屏时图标翻转 180°，提示文字由 JS 同步 */
+.fp-grow { flex: 1; }
+#fpRot svg { display: block; transition: transform .25s; }
+#fpRot.land svg { transform: rotate(180deg); }
+
+/* 控制层左右安全区：刘海屏横屏时文字不被挖孔压住 */
+.fp-top {
+  padding-left: max(14px, env(safe-area-inset-left));
+  padding-right: max(14px, env(safe-area-inset-right));
+}
+.fp-bottom {
+  padding-left: max(14px, env(safe-area-inset-left));
+  padding-right: max(14px, env(safe-area-inset-right));
+}
+
+/* 横屏：控制层收得更贴边，中央播放钮略小，选集抽屉更高 */
+@media (orientation: landscape) {
+  .fp-top { padding-top: 8px; padding-bottom: 8px; font-size: 15px; }
+  .fp-bottom { padding-top: 6px; padding-bottom: 10px; }
+  .fp-big { width: 60px; height: 60px; margin: -30px 0 0 -30px; font-size: 26px; }
+  body.native #player .ep-grid { max-height: 68vh; }
+}
+/* 竖屏：选集抽屉矮一些（下半屏，红果式） */
+@media (orientation: portrait) {
+  body.native #player .ep-grid { max-height: 52vh; }
+}
+
+/* 平板首页卡片：竖屏列少卡大、横屏自动变多列（网格 auto-fill 已重排，仅调列宽下限） */
+@media (min-width: 768px) and (pointer: coarse) and (orientation: portrait) {
+  .grid { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 24px 20px; }
+}
+
+/* ===== 播放器加载/缓冲层（红果式黑底转圈） ===== */
+#pLoading{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#000;z-index:2;}
+#pLoading[hidden]{display:none !important;}
+#pLoading .spin{width:46px;height:46px;border:3px solid rgba(255,255,255,.18);border-top-color:var(--brand,#ff2e4d);border-radius:50%;animation:hgspin .8s linear infinite;}
+#pLoading .ltxt{color:#9aa0a6;font-size:13px;letter-spacing:1px;}
+body.native #pLoading{background:transparent;}
+@keyframes hgspin{to{transform:rotate(360deg)}}
+
+/* ===== 仿红果竖滑动效 ===== */
+#fpSwipe{display:none;position:absolute;left:0;top:100%;width:100%;height:100%;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#000;z-index:2;pointer-events:none;}
+#fpSwipe.on{display:flex;}
+#fpSwipe.from-top{top:auto;bottom:100%;}
+body.native #fpSwipe{background:transparent;}
+#fpSwipe img{max-width:62%;max-height:58%;object-fit:contain;border-radius:12px;opacity:.92;box-shadow:0 6px 30px rgba(0,0,0,.6);}
+#fpSwipe .slabel{color:#e6e6e6;font-size:15px;letter-spacing:1px;text-shadow:0 1px 4px #000;}
+.video-box.slide-anim{transition:transform .26s cubic-bezier(.22,.61,.36,1);}
+/* ===== 原生顶栏信息按钮组(制作方/简介/关联剧集/收藏) ===== */
+.fp-headbtns{display:flex;align-items:center;gap:6px;margin-left:auto;flex-wrap:wrap;justify-content:flex-end;}
+.fp-top .info-btn{padding:4px 11px;border:1px solid rgba(255,255,255,.35);border-radius:999px;background:rgba(255,255,255,.12);color:#fff;font-size:13px;}
+.fp-top .info-btn:active{background:rgba(255,255,255,.24);}
+.fp-top .fav-btn.on{color:#ff5b73;border-color:#ff5b73;background:rgba(255,46,77,.22);font-weight:600;}
+/* 原生模式下简介/制作方气泡放到顶栏下方,避免被控制层盖住 */
+body.native .info-pop{z-index:60;}
+
+/* ===== 倍速（红果式选项浮层）：挂在 .fp-bottom 上方居中 ===== */
+#fpChrome .fp-bottom { position: relative; }
+#fpSpeed { min-width: 52px; }
+#fpSpeedPop {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(100% + 14px);
+  display: flex;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 999px;
+  background: rgba(18, 18, 22, .92);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, .5);
+  z-index: 5;
+}
+#fpSpeedPop[hidden] { display: none; }
+#fpSpeedPop button {
+  border: none;
+  border-radius: 999px;
+  padding: 7px 14px;
+  background: rgba(255, 255, 255, .14);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  -webkit-tap-highlight-color: transparent;
+}
+#fpSpeedPop button.on { background: var(--brand); }
+/* 中央大按钮：播放中显示双竖条，略收紧字距 */
+.fp-big { letter-spacing: 2px; }
+
+/* ============================================================
+   手机竖屏（≤480px）布局优化
+   ------------------------------------------------------------
+   平板/宽屏 UI 保持不变（≥768px 触屏规则已在上文单列）。
+   手机上顶栏元素全挤在一行：品牌 + 分类 + 搜索 + 6 个图标按钮
+   会把分类标签压到几乎不可见（.tabs flex:1 + min-width:0 被
+   右侧一组压到 0 宽）。改成两行：
+     第一行：品牌 …（弹性空隙）… 搜索 + 图标按钮
+     第二行：分类 tab 独占整行（内部滚动）
+   同时首页网格改为红果 App 式 3 列小卡；弹层内边距收紧；
+   原生播放器控制层顶栏按钮组换行、底部行紧凑化；
+   选集网格由固定 5 列 44px 改为自适应撑满宽度。
+   ============================================================ */
+@media (max-width: 480px) {
+  /* ---- 顶栏：红果 App 式——品牌行 / 圆角搜索行 / 图标工具行 ---- */
+  .topbar { flex-wrap: wrap; gap: 10px; row-gap: 8px; padding-top: 10px; padding-bottom: 8px; backdrop-filter: none; }
+  .brand .sub { display: none; }
+  .topbar-right { flex: 1 1 auto; flex-wrap: wrap; row-gap: 8px; justify-content: space-between; }
+  .topbar-right .icon-btn + .icon-btn { margin-left: 0; }
+  .search-box { flex: 1 1 100%; min-width: 0; height: 40px; border-radius: 999px; padding-left: 14px; }
+  #search { width: auto; }
+  #search:focus { width: auto; }
+  .search-btn { height: 32px; padding: 0 16px; border-radius: 999px; }
+
+  /* ---- 底部导航：红果 App 式图标 tab 栏（替代顶栏 tab） ---- */
+  .tabs {
+    order: 99;
+    position: fixed;
+    left: 0; right: 0; bottom: 0;
+    z-index: 60;
+    flex: none;
+    gap: 0;
+    justify-content: space-around;
+    padding: 6px 6px calc(6px + var(--safe-b));
+    background: color-mix(in srgb, var(--bg-elev) 94%, transparent);
+    backdrop-filter: blur(14px);
+    border-top: 1px solid var(--line);
+    overflow: visible;
+  }
+  .tab {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 5px 0;
+    border: none;
+    border-radius: 12px;
+    background: transparent;
+    color: var(--fg-dim);
+    font-size: 11px;
+    line-height: 1;
+    position: relative;
+  }
+  .tab::before {
+    content: '';
+    width: 22px;
+    height: 22px;
+    background-color: currentColor;
+    -webkit-mask: var(--ic) center / 22px 22px no-repeat;
+    mask: var(--ic) center / 22px 22px no-repeat;
+  }
+  .tab[data-tab="home"] { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 10.5 12 3l9 7.5'/%3E%3Cpath d='M5 9.5V21h5v-6h4v6h5V9.5'/%3E%3C/svg%3E"); }
+  .tab[data-tab="rank"] { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 21h8M12 17v4M6 4h12v5a6 6 0 0 1-12 0V4Z'/%3E%3Cpath d='M6 6H3v1a4 4 0 0 0 3 3.9M18 6h3v1a4 4 0 0 1-3 3.9'/%3E%3C/svg%3E"); }
+  .tab[data-tab="latest"] { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M13 2 4 14h6l-1 8 9-12h-6l1-8Z'/%3E%3C/svg%3E"); }
+  .tab[data-tab="browse"] { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 5h16l-6 7v5l-4 2v-7L4 5Z'/%3E%3C/svg%3E"); }
+  .tab.active {
+    color: #fff;
+    background: var(--brand-2);
+    border-radius: 999px;
+    font-weight: 600;
+    box-shadow: 0 4px 14px rgba(255, 107, 61, .35);
+  }
+
+  /* 状态条抬到导航上方，App 信息手机上不显 */
+  .statusbar { bottom: calc(58px + var(--safe-b)); }
+  .api-info-group { display: none; }
+
+  /* ---- 首页网格：3 列小卡（红果式），页面左右留白同步收紧 ---- */
+  .view { padding: 14px 12px calc(92px + var(--safe-b)); }
+  /* 轨道下限必须钳到 0：repeat(3,1fr) 的隐式 min 是 auto，
+     真封面图的 min-content 会把轨道撑到 253px 造成横向溢出（实机 CDP 实测） */
+  .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 10px; }
+  .grid .card { min-width: 0; }
+  .card .title { font-size: 13px; margin: 6px 0 2px; }
+  .card .tags { font-size: 11px; }
+
+  /* ---- 弹层：贴边更紧凑 ---- */
+  .modal-card { padding: 14px 12px; }
+  .title-row { flex-wrap: wrap; row-gap: 6px; }
+
+  /* ---- 原生播放器控制层：紧凑化 ---- */
+  .fp-top { flex-wrap: wrap; row-gap: 6px; padding-top: 6px; padding-bottom: 6px; }
+  .fp-headbtns { flex-basis: 100%; order: 3; justify-content: flex-start; }
+  .fp-top .info-btn { padding: 3px 9px; font-size: 12px; }
+  .fp-row { gap: 8px; }
+  .fp-btn { padding: 6px 10px; font-size: 14px; }
+  .fp-time { font-size: 11px; }
+  .fp-big { width: 56px; height: 56px; margin: -28px 0 0 -28px; font-size: 24px; }
+
+  /* ---- 选集网格撑满宽度（原固定 5 列 44px 在手机上右侧留白） ---- */
+  .ep-grid { grid-template-columns: repeat(auto-fill, minmax(46px, 1fr)); }
+}
+
+/* ============================================================
+   平板(触屏+宽屏)：同款红果 App 化
+   顶栏只留 品牌 + 胶囊搜索 + 图标工具行；tab 栏改为底部
+   悬浮胶囊导航（图标+文字，宽屏居中悬浮比通栏更贴 App 观感）。
+   ============================================================ */
+@media (min-width: 768px) and (pointer: coarse) {
+  /* topbar 失去 backdrop-filter，底部 fixed 导航才有正确 containing block */
+  .topbar { backdrop-filter: none; }
+  .topbar-right { flex: 1 1 auto; justify-content: flex-end; }
+  .search-box { flex: 1 1 320px; max-width: 480px; height: 44px; border-radius: 999px; }
+  .search-btn { height: 34px; padding: 0 18px; border-radius: 999px; }
+
+  .tabs {
+    order: 99;
+    position: fixed;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: calc(12px + var(--safe-b));
+    z-index: 60;
+    flex: none;
+    gap: 6px;
+    max-width: calc(100vw - 48px);
+    padding: 8px 20px;
+    background: color-mix(in srgb, var(--bg-elev) 94%, transparent);
+    backdrop-filter: blur(14px);
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    box-shadow: var(--shadow);
+    overflow: visible;
+  }
+  .tab {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 7px 26px;
+    border: none;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--fg-dim);
+    font-size: 13px;
+    line-height: 1;
+    position: relative;
+  }
+  .tab::before {
+    content: '';
+    width: 24px;
+    height: 24px;
+    background-color: currentColor;
+    -webkit-mask: var(--ic) center / 24px 24px no-repeat;
+    mask: var(--ic) center / 24px 24px no-repeat;
+  }
+  .tab[data-tab="home"] { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 10.5 12 3l9 7.5'/%3E%3Cpath d='M5 9.5V21h5v-6h4v6h5V9.5'/%3E%3C/svg%3E"); }
+  .tab[data-tab="rank"] { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 21h8M12 17v4M6 4h12v5a6 6 0 0 1-12 0V4Z'/%3E%3Cpath d='M6 6H3v1a4 4 0 0 0 3 3.9M18 6h3v1a4 4 0 0 1-3 3.9'/%3E%3C/svg%3E"); }
+  .tab[data-tab="latest"] { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M13 2 4 14h6l-1 8 9-12h-6l1-8Z'/%3E%3C/svg%3E"); }
+  .tab[data-tab="browse"] { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 5h16l-6 7v5l-4 2v-7L4 5Z'/%3E%3C/svg%3E"); }
+  .tab.active {
+    color: #fff;
+    background: var(--brand-2);
+    font-weight: 600;
+    box-shadow: 0 4px 14px rgba(255, 107, 61, .35);
+  }
+
+  /* 内容与状态条给悬浮导航让位 */
+  .view { padding-bottom: calc(96px + var(--safe-b)); }
+  .statusbar { bottom: calc(76px + var(--safe-b)); }
 /* ============================================================
    手机端（窄屏 / 矮视口）适配
    ------------------------------------------------------------
