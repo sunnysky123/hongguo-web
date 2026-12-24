@@ -13,7 +13,7 @@
  *   2. 请求：POST reading.snssdk.com/novel/player/video_model/v1/，正文为明文
  *      JSON {video_id, content_type:1, biz_param:{device_level:3,...}}；query
  *      用 73932 / 7.3.9.32 设备族，带 ts 与「抖到 branch 0」的 _rticket；
- *   3. 签名：x-khronos / x-helios / x-medusa 三个头，由 core/thl-sign.js
+ *   3. 签名：x-khronos / x-helios / x-medusa 三个头，由 core/medusa-v5.js
  *      （vendor 便携签名器）计算；x-gorgon / x-ladon / x-argus 上游不校验，
  *      不发送；
  *   4. 响应：本集模型在 data.video_model；片源可能内联 video_list，也可能只给
@@ -559,7 +559,7 @@ async function recoverFromVideoTab(vid, identity, original) {
     from_video_id: '',
   });
   // GET 无正文：body 传 null，签名因此不带 Content-Type / x-ss-stub
-  const signed = PureSign.signPlaybackV5(VIDEO_TAB_API, values, null, Date.now());
+  const signed = await PureSign.signPlaybackV5(VIDEO_TAB_API, values, null, Date.now());
 
   const headers = {};
   headers['User-Agent'] = VIDEO_UA;
@@ -671,7 +671,7 @@ const DEVICE_BASE = {
 /**
  * 播放专用设备参数：在 DEVICE_BASE 基础上把客户端版本统一提升到 74332
  * （7.4.3.32）。UA、query 与签名头必须使用同一个版本族与同一个 device_id
- * —— 签名（thl-sign）读的就是调用方传入的这份 query 参数。
+ * —— 签名器读的就是调用方传入的这份 query 参数。
  */
 const PLAYBACK_DEVICE = Object.assign({}, DEVICE_BASE, {
   version_code: '74332',
@@ -721,7 +721,7 @@ async function postPlaybackV5(body, vid, identity) {
       cdid: identity.cdid,
       device_id: identity.device_id,
     });
-    const signed = PureSign.signPlaybackV5(V5_PLAYER_API, values, body, Date.now());
+    const signed = await PureSign.signPlaybackV5(V5_PLAYER_API, values, body, Date.now());
 
     const headers = {};
     headers['User-Agent'] = V5_PLAYER_UA;
@@ -755,7 +755,7 @@ async function postPlaybackV5(body, vid, identity) {
  * 单集片源请求（主路径）。
  *
  * 与旧 player/v1 的差异：明文 JSON（不 gzip）、query 用 73932 / 7.3.9.32
- * 设备族并带 ts、签名头由 core/thl-sign.js 产出。响应 data.video_model
+ * 设备族，签名头由 core/medusa-v5.js 产出。响应 data.video_model
  * 就是本集的模型（没有 1004/vid 外层）。
  *
  * @param {string} vid 分集 id
@@ -780,7 +780,7 @@ async function postVideoModel(vid, identity) {
       ts: String(Math.floor(now / 1000)),
     });
     const body = Buffer.from(Json.stringify(singlePayload(vid)));
-    const signed = PureSign.signPlaybackV5(SINGLE_MODEL_API, values, body, now);
+    const signed = await PureSign.signPlaybackV5(SINGLE_MODEL_API, values, body, now);
 
     const headers = {};
     headers['User-Agent'] = VIDEO_UA;

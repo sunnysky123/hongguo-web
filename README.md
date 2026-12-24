@@ -417,7 +417,7 @@ curl http://127.0.0.1:8000/health
   "ok": true,
   "uptime_s": 313,
   "sign_backends": [
-    { "url": "local", "ready": true, "probe": "thl-sign" }
+    { "url": "local", "ready": true, "probe": "medusa-v5" }
   ],
   "api_host": "api5-normal-sinfonlinea.fqnovel.com"
 }
@@ -425,7 +425,7 @@ curl http://127.0.0.1:8000/health
 
 > `sign_backends` 是兼容旧版 consumers 的形状字段，
 > `url: "local"` 表示签名在本进程内完成，恒就绪；`probe` 只是当前签名实现的标识
-> （`thl-sign`，六头统一由便携签名器产出）。
+> （`medusa-v5`，列表、搜索、详情与播放统一由它产出三个签名头）。
 > 响应里已没有 `ffmpeg` / `transcode` / `h264_encoder` 字段：服务端不做转码，
 > 也从不调用外部程序。
 
@@ -572,7 +572,7 @@ node server/src/main.js --selftest
 | 8 | JSON 往返与数字语义（转义、精度、skipNulls、`1.0` 输出为 `1`） |
 | 9 | 播放缓存路径（`.play.mp4` 变体命中判定） |
 | 10 | 设备身份 device_id（格式、注入 base_query、落盘、`iid` 保持 0） |
-| 11 | 签名（thl-sign 便携签名器）：六个头齐全、时间戳一致、与直接调用 thl-sign 的确定性头一致、branchOf 取值与 branch==1 抖动规避 |
+| 11 | 签名（medusa-v5）：三个头齐全、时间戳一致、x-ss-stub 与正文对应、无正文不带 x-ss-stub、选中的分支为 12、缺少身份字段时报错 |
 | 12 | 剧集解析：title 清洗（上游 title 实为简介） |
 | 13 | 本地链路密钥管理；管理口令生成与 apikeys.json 持久化 |
 | 14 | moov 定位：尾部 moov 也能找到（流式解密前置） |
@@ -619,8 +619,8 @@ hongguo-web/
 │   │   ├── selftest.js        自检套件
 │   │   ├── mp4-fixture.js     自检用最小加密 mp4 夹具
 │   │   ├── core/
-│   │   │   ├── pure-sign.js   签名入口（六头转发 thl-sign + v5 播放签名封装/分支判定）
-│   │   │   ├── thl-sign.js    便携签名器（vendor 内嵌，实际计算所有签名头）
+│   │   │   ├── medusa-v5.js   签名实现（x-khronos / x-helios / x-medusa，所有接口共用）
+│   │   │   ├── pure-sign.js   签名入口（补齐注册身份后转发 medusa-v5）
 │   │   │   ├── spade.js       spade -> content key
 │   │   │   ├── mp4.js         BMFF 盒树 + CENC 解密 + 纯 JS 减壳（剥离信令）
 │   │   │   ├── device.js      本机稳定 device_id
@@ -856,11 +856,14 @@ a 域名 `novel/player/multi_video_model/player/v1`（gzip JSON 正文），签�
 `reading/bookapi/video_tab/multi_video_model/v1/`，回退路径为 a 域名
 `novel/player/multi_video_model/player/v1`，其余为 `preload/v1`。
 
-**播放签名由 `core/thl-sign.js` 产出**：`x-khronos` / `x-helios` / `x-medusa`
-三个头来自内嵌的便携签名器（来源见「致谢」与文件头说明），本进程不再自行
-拼 v5 medusa。上游对签名结构敏感 —— 同一 query / body / 注册身份下，签名
-不是这套封装就会被判为无效，表现为 HTTP 200 + 0 字节。改播放签名相关代码时，
-务必连同 `thl-sign.js` 一起核对。
+**签名统一由 `core/medusa-v5.js` 产出**：`x-khronos` / `x-helios` / `x-medusa`
+三个头，列表、搜索、详情与播放共用这一条签名链（入口 `core/pure-sign.js`）。
+2026-12-24 起上游只接受当前官方客户端封装的 Medusa，旧封装一律返回
+HTTP 200 + 0 字节 —— 表现为选集页报「上游返回空正文」且无法播放。
+签名对结构敏感：同一 query / body / 身份下，封装不是这一套就会被判为无效。
+另外，搜索等接口会校验 query 里的 `iid` 与 `device_id` 是否为一对真实注册的
+匿名身份，只补其中一个会得到不配对的身份并被判空，因此入口统一从
+`service/playback-device.js` 取注册身份。
 
 **Q：播放失败，日志提示「无直链 / video_model」？**
 
@@ -1030,9 +1033,9 @@ A：不用填。收到 401 时前端会自动换新密钥并重新加载，卡�
 本项目的逆向分析思路与部分实现，参考自以下开源项目：
 
 - **[hongguo-desktop-releases](https://github.com/waligoraamodio288-rgb/hongguo-desktop-releases)** —— 桌面端版本，提供了本项目最初的分析起点与对照实现，感谢原作者的分享。
-- **[jackotom/hongguo-drama](https://github.com/jackotom/hongguo-drama)** —— 纯代码签名（x-gorgon / x-khronos / x-ladon / x-argus / x-helios / x-medusa）的参考实现，其手工移植版本曾放在本项目 `core/pure-sign.js`，现已删除，六头统一改由 `core/thl-sign.js` 便携签名器产出（`core/pure-sign.js` 只做转发）；播放专用签名（551 Argus + Ladon）曾移植自其 6.9 版本 `src/native/playback-signature.js`（实现源自 N3urda/hongguoTV 与 ch6vip/fqapp，GPL-3.0-only），对应模块已在 v5 签名链切换后删除。
-- **[N3urda/hongguoTV](https://github.com/N3urda/hongguoTV)** —— Android TV 端实现，提供了 v5 播放签名（Medusa / Helios / Khronos，`SIGNING_V5.md` / `Signer.kt` / `MobilePlayback.kt`）的参考实现，本项目 v5 播放签名链路（`core/pure-sign.js` 的 `signPlaybackV5` + `core/thl-sign.js`）与 `service/app-source.js` 的 v5 取流链路移植自此（GPL-3.0-only），感谢原作者的分享。
-- **[never88gone/THLRedGuo](https://github.com/never88gone/THLRedGuo)** —— 官方短剧 JS 数据源（发布标签 [`official-source`](https://github.com/never88gone/THLRedGuo/releases/tag/official-source)，资产 `hongguo.js`）。2026-11-25 起上游开始拒绝此前移植的 v5 x-medusa，本项目改用该数据源中标注 `THL_PORTABLE_APP_BEGIN` 的便携签名器：`core/thl-sign.js` 即由该区域原样内嵌生成（GPL-3.0-only，仅加一层作用域导出，算法与常量未改），`service/app-source.js` 的单集取流路由（`novel/player/video_model/v1/`，明文 JSON + `device_level=3`）与空响应处理顺序也同步自该实现。感谢原作者的分享。
+- **[jackotom/hongguo-drama](https://github.com/jackotom/hongguo-drama)** —— 当前签名实现的参考来源。2026-12-24 上游只接受当前官方客户端（7.4.5.32 一族）封装的 Medusa，本项目 `core/medusa-v5.js` 依据其 10.2.8 版 `src/native/playback-v5.js` 的线上格式整理（x-khronos / x-helios / x-medusa；实现源自 N3urda/hongguoTV，GPL-3.0-only），并与该实现的输出逐字节核对一致。其更早的六头签名（x-gorgon / x-ladon / x-argus）与 551 Argus + Ladon 播放签名曾移植自本项目历史版本，已在签名链统一后移除。
+- **[N3urda/hongguoTV](https://github.com/N3urda/hongguoTV)** —— Android TV 端实现，v5 播放签名（Medusa / Helios / Khronos，`SIGNING_V5.md` / `Signer.kt` / `MobilePlayback.kt`）的原始参考实现，`core/medusa-v5.js` 的分支判定、hashF13 与载体加密均源自此处（GPL-3.0-only）；`service/app-source.js` 的 v5 取流链路亦移植自此。感谢原作者的分享。
+- **[never88gone/THLRedGuo](https://github.com/never88gone/THLRedGuo)** —— 官方短剧 JS 数据源。本项目曾于 2026-11-25 起使用其便携签名器（`core/thl-sign.js`），2026-12-24 因上游更换签名封装而移除；`service/app-source.js` 的单集取流路由（`novel/player/video_model/v1/`）与空响应处理顺序仍源自该实现。感谢原作者的分享。
 
 ---
 

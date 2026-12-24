@@ -408,48 +408,60 @@ function device() {
     iid === null || iid === undefined ? 'null' : String(iid));
 }
 
-/** 11. 签名：六头由 thl-sign 便携签名器产出。 */
-function pureSign() {
-  section('11. 签名（thl-sign 便携签名器）');
-  const ThlSign = require('./core/thl-sign');
-  const base = 'https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_model/v1/'
-    + '?aid=8662&device_id=1234567890123456&version_code=71532'
-    + '&version_name=7.1.5.32&device_type=SM-N9860';
-  const url = base + '&_rticket=1700000000000';
+/** 11. 签名：三个头由 medusa-v5 产出。 */
+async function pureSign() {
+  section('11. 签名（medusa-v5）');
+  const MedusaV5 = require('./core/medusa-v5');
+  const base = 'https://reading.snssdk.com/novel/player/video_model/v1/';
+  const identity = {
+    device_id: '1905892595378490', iid: '1905892595382586',
+    cdid: '11111111-1111-4111-8111-111111111111',
+  };
+  const values = Object.assign({
+    aid: '8662', app_name: 'novelread', version_code: '74532', version_name: '7.4.5.32',
+    channel: 'update_64', device_platform: 'android', device_type: '25053RT47C',
+    device_brand: 'Redmi', os_version: '16',
+  }, identity);
   const body = Buffer.from('{"biz_param":{},"mixed_video_id_map":{"1":["7686715217652223038"]}}');
+  const now = 1700000000000;
 
-  const h = PureSign.sign(url, body);
-  check('六个签名头齐全', Object.keys(h).length === 6, listStr(Object.keys(h)));
-  for (const k of ['x-gorgon', 'x-khronos', 'x-ladon', 'x-argus', 'x-helios', 'x-medusa']) {
-    check('含 ' + k, h[k] !== null && h[k] !== undefined && h[k] !== '', '');
+  const r = MedusaV5.sign({ base, values, body, now });
+  check('返回最终 URL 与签名头', typeof r.url === 'string' && r.url.startsWith(base),
+    r.url.slice(0, 60));
+  check('三个签名头齐全', Object.keys(r.headers).length === 4, listStr(Object.keys(r.headers)));
+  for (const k of ['x-khronos', 'x-helios', 'x-medusa', 'x-ss-stub']) {
+    check('含 ' + k, r.headers[k] !== null && r.headers[k] !== undefined && r.headers[k] !== '', '');
   }
-
-  const khronos = 1700000000;
-  const h2 = PureSign.sign(url, body, khronos);
   check('x-khronos 与指定时间戳一致',
-    String(khronos) === h2['x-khronos'], '' + h2['x-khronos']);
+    String(Math.floor(now / 1000)) === r.headers['x-khronos'], '' + r.headers['x-khronos']);
+  check('x-ss-stub 为 body 的 MD5',
+    r.headers['x-ss-stub'] === Crypto.md5HexUpper(body), r.headers['x-ss-stub']);
 
-  const h3 = PureSign.sign(url, null);
-  check('无 body 也可签名', Object.keys(h3).length === 6, listStr(Object.keys(h3)));
+  // GET 无正文：不应带 x-ss-stub
+  const r2 = MedusaV5.sign({ base, values, body: null, now });
+  check('无 body 时不带 x-ss-stub', r2.headers['x-ss-stub'] === undefined,
+    listStr(Object.keys(r2.headers)));
+  check('无 body 仍有三个签名头', Object.keys(r2.headers).length === 3,
+    listStr(Object.keys(r2.headers)));
 
-  // 转发链路：确定性字段必须与直接调用 thl-sign 完全一致
-  // （x-gorgon / x-helios / x-medusa 内嵌随机量，只校验确定性头）。
-  const direct = ThlSign.sign(url, body, khronos, { device_id: '1234567890123456' });
-  for (const k of ['x-khronos', 'x-ladon', 'x-argus']) {
-    check('与 thl-sign 的 ' + k + ' 一致', h2[k] === direct[k],
-      h2[k] === direct[k] ? '' : h2[k] + ' != ' + direct[k]);
-  }
+  // 选中的 _rticket 必须落在服务端接受的分支（低 4 位 == 12）上
+  const ticket = /_rticket=(\d+)/.exec(r.url);
+  check('URL 含 _rticket', ticket !== null, ticket ? ticket[1] : 'missing');
+  const query = r.url.slice(r.url.indexOf('?') + 1);
+  const ts = Math.floor(now / 1000);
+  const bodyHash = Crypto.md5(body);
+  check('选中的分支为 12',
+    MedusaV5.branch(require('crypto').createHash('sm3').update(query).digest(), bodyHash, ts) === 12,
+    'branch=' + MedusaV5.branch(require('crypto').createHash('sm3').update(query).digest(), bodyHash, ts));
 
-  const branches = [0, 0, 0];
-  let safe = 0;
-  for (let off = 0; off < 32; off++) {
-    const b = PureSign.branchOf(base + '&_rticket=' + (1700000000000 + off), body, khronos);
-    if (b >= 0 && b <= 2) branches[b]++;
-    if (b !== 1) safe++;
-  }
-  check('branchOf 取值在 0/1/2', branches[0] + branches[1] + branches[2] === 32,
-    'b0=' + branches[0] + ' b1=' + branches[1] + ' b2=' + branches[2]);
-  check('32 个 _rticket 中可避开 branch==1', safe > 0, 'safe=' + safe + '/32');
+  // 同一输入重复签名：确定性头一致（x-helios / x-medusa 内嵌随机量，不比较）
+  const r3 = MedusaV5.sign({ base, values, body, now });
+  check('重复签名的 x-khronos 一致', r3.headers['x-khronos'] === r.headers['x-khronos'], '');
+
+  // 缺少必填身份时应明确报错，而不是生成一个会被上游拒绝的签名
+  let threw = false;
+  try { MedusaV5.sign({ base, values: { aid: '8662' }, body: null, now }); } catch (e) { threw = true; }
+  check('缺少身份字段时报错', threw, '');
 }
 
 /** 12. 剧集解析：title 清洗（上游 title 实为简介）。 */
@@ -1362,7 +1374,7 @@ async function run() {
     json();
     cachePaths();
     device();
-    pureSign();
+    await pureSign();
     episodeTitle();
     keyStore();
     moovLocator();
@@ -1388,8 +1400,8 @@ async function run() {
     + '（device_id=' + Client.identity().deviceId + '）');
   console.log('  托管模式     ' + Client.MANAGED);
   console.log('  列表签名     ' + (Client.SIGN_LIST ? '开启（上游 landpage 需签名，关闭会返回 0 字节）' : '关闭'));
-  console.log('  签名方式     六头由 thl-sign 便携签名器产出（core/pure-sign.js 转发）');
-  console.log('  播放签名     v5 Medusa + Helios + Khronos（thl-sign 便携签名器）');
+  console.log('  签名方式     统一由 core/medusa-v5.js 产出 x-khronos / x-helios / x-medusa');
+  console.log('  播放签名     同上（列表、搜索、详情与播放共用一条签名链）');
   console.log('  转码         不转码（源流 H.264 / HEVC 直出）');
   console.log('  Node         ' + process.version);
 
