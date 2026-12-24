@@ -6,8 +6,8 @@
  * 剧集详情缓存、风控/登录态退避重试。
  *
  * 关键架构：
- *  - 签名不走任何外部服务，而是本进程内 thl-sign 便携签名器计算
- *    （branch==1 时抖动 _rticket 规避，实测服务端返回 code=0）；
+ *  - 签名不走任何外部服务，而是由本进程内 medusa-v5 计算
+ *    （内部自动选择服务端接受的分支并抖动 _rticket）；
  *  - 搜索与分集详情均走 App 签名接口。官网网页数据源已失效，不再作为兜底。
  *
  * 同步 / 异步：纯解析/组装函数保持同步；所有发网络请求的函数写成 async
@@ -172,18 +172,11 @@ const FILTER_STATUS = {};
 
 // ==================== 请求组装 ====================
 
-/** 组装完整 URL（含 base_query、设备身份、_rticket）。 */
-function buildUrl(pathname, extra, rticket, host) {
-  if (rticket === undefined || rticket === null) rticket = Date.now();
+/** 组装签名用的 query 参数（含 base_query 与设备身份，不含 _rticket）。 */
+function signValues(extra) {
   const q = Object.assign({}, BASE_QUERY);
   if (extra !== null && extra !== undefined) Object.assign(q, extra);
-  q._rticket = String(rticket);
-
-  const parts = [];
-  for (const [k, v] of Object.entries(q)) {
-    parts.push(k + '=' + encodeURIComponent(String(v)));
-  }
-  return 'https://' + (host || HOST) + pathname + '?' + parts.join('&');
+  return q;
 }
 
 /** 构造基础请求头与请求体。 */
@@ -197,7 +190,6 @@ function buildHeaders(body) {
   let data = null;
   if (body !== null && body !== undefined) {
     data = Buffer.from(Json.stringify(body));
-    headers['x-ss-stub'] = Crypto.md5HexUpper(data);
     headers['Content-Length'] = String(data.length);
   } else {
     delete headers['Content-Length'];
@@ -207,26 +199,26 @@ function buildHeaders(body) {
 
 /** 单次 API 调用（不含重试）。 */
 async function apiOnce(method, pathname, body, extraQuery, signed, host) {
-  let url = buildUrl(pathname, extraQuery, undefined, host);
   const built = buildHeaders(body);
   const headers = built.headers;
   const data = built.data;
+  let url = 'https://' + (host || HOST) + pathname;
 
   if (signed) {
-    // 六头由进程内 thl-sign 便携签名器计算（PureSign.sign 转发）。
-    // 注意 branch==1 的签名变体服务端不认（实测 110001），
-    // 需抖动 _rticket 换一个 query 重签，最多 32 次。
-    const khronos = Math.floor(Date.now() / 1000);
-    let rticket = Date.now();
-    let guard = 0;
-    while (PureSign.branchOf(url, data, khronos) === 1 && guard++ < 32) {
-      rticket += 1;
-      url = buildUrl(pathname, extraQuery, rticket, host);
+    // 签名器自己选分支并生成最终 query：必须用返回的 url 发请求，
+    // 重新拼 URL 会让签名与实际请求不一致。
+    const result = await PureSign.sign(url, signValues(extraQuery), data);
+    url = result.url;
+    Object.assign(headers, result.headers);
+    if (data !== null) headers['x-ss-stub'] = Crypto.md5HexUpper(data);
+  } else {
+    const q = signValues(extraQuery);
+    q._rticket = String(Date.now());
+    const parts = [];
+    for (const [k, v] of Object.entries(q)) {
+      parts.push(k + '=' + encodeURIComponent(String(v)));
     }
-    if (guard >= 32) {
-      Log.warn('签名分支抖动 32 次未避开 branch==1，按当前 URL 签名（可能被服务端拒绝）');
-    }
-    Object.assign(headers, PureSign.sign(url, data, khronos));
+    url += '?' + parts.join('&');
   }
   delete headers['accept-encoding'];
   await Safeguards.throttle().wait();
