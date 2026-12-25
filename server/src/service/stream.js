@@ -151,10 +151,9 @@ async function offlineDecrypt(spadeAB64, ctPath, outPath) {
 
   // ---- 3. 逐样本原地解密 ----
   let decrypted = 0;
-  // 样本缓冲取 256KB：足够覆盖绝大多数样本，又不会让并发时堆占用膨胀
   const out = fs.openSync(outPath, 'r+');
   try {
-    const store = new Mp4.RafStore(out, 256 * 1024);
+    const store = new Mp4.RafStore(out);
 
     // ⚠️ 必须先verify 再 decrypt：若顺序颠倒，样本 0 已是明文，
     // avccSelfOk 仍会通过，导致错误的 content key 被误判为合法。

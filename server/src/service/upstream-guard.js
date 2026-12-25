@@ -204,21 +204,7 @@ function reopenAfterRotate() {
   suppressed = 0;
 }
 
-/** 清空全部状态，仅测试使用。 */
-function reset() {
-  consecutive = 0;
-  openUntil = 0;
-  cooldownMs = BASE_COOLDOWN_MS;
-  openMs = 0;
-  trips = 0;
-  probing = false;
-  warnAt = 0;
-  suppressed = 0;
-  lastRotateId = '';
-  lastRotateAt = 0;
-}
-
 module.exports = {
   acquire, releaseProbe, reportOk, reportEmpty, reopenAfterRotate, warn, shouldRotateDevice,
-  blockedMessage, state, reset,
+  blockedMessage, state,
 };

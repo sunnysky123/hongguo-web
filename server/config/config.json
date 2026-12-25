@@ -46,6 +46,10 @@
     "_device_id提示": "留空自动生成。多实例同时跑时给每个实例设不同值，可避免设备身份互撞",
     "throttle_ms": 260,
     "_throttle_ms提示": "同一接口两次请求的最小间隔（毫秒），防风控。调大更安全，调小更快",
+    "transcode": "auto",
+    "_transcode提示": "BVC2（VVC）集自动转 H.264 的总开关：auto=有 ffmpeg 就开（默认）；on=强制开，找不到 ffmpeg 会明确告警；off=强制关，即使有 ffmpeg 也不转。可用环境变量 HONGGUO_TRANSCODE 覆盖",
+    "ffmpeg_path": "",
+    "_ffmpeg_path提示": "ffmpeg 可执行文件路径，仅用于 BVC2（VVC）集自动转 H.264（需 ffmpeg 7.0+）。留空则从 PATH 找 ffmpeg；找不到时转码关闭，不影响其他功能。可用环境变量 HONGGUO_FFMPEG 覆盖",
     "cache": {
       "max_files": 30,
       "_max_files提示": "视频缓存文件数上限，超出后按最后修改时间删除最旧的；设为 0 表示不限",

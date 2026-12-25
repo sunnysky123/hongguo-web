@@ -13,6 +13,12 @@
  *   2. Config 'runtime.ffmpeg_path'；
  *   3. PATH 上的 'ffmpeg'。
  *
+ * 转码总开关 runtime.transcode / HONGGUO_TRANSCODE（默认 auto）：
+ *   - auto  找得到 ffmpeg 就开，找不到就关（历史行为）；
+ *   - on    强制开启：找不到 ffmpeg 时每次转码都明确报错，而不是静默退回提示层；
+ *   - off   强制关闭：即使环境里有 ffmpeg 也不转码，BVC2 集一律走「下载后本地播放」。
+ * 非法取值回落到 auto。
+ *
  * 编码器自动选择（首次调用时探测并缓存）：
  *   - libx264（桌面 GPL 构建）→ CRF 24 质量模式，画质最稳；
  *   - h264_mediacodec / h264_v4l2m2m（Android 硬件编码）→ 码率模式，
@@ -30,6 +36,21 @@ const { errMsg } = require('../util/common');
 let cachedBin = undefined;
 /** 编码器探测缓存：undefined=未探测，null=没有可用的 H.264 编码器。 */
 let cachedEncoder = undefined;
+/** 开关解析缓存：undefined=未读，'auto'|'on'|'off'。 */
+let cachedMode = undefined;
+
+/**
+ * 读转码总开关：auto（默认）/ on / off。
+ * 环境变量 HONGGUO_TRANSCODE 优先于配置文件 runtime.transcode，非法值回落 auto。
+ * @returns {'auto'|'on'|'off'}
+ */
+function mode() {
+  if (cachedMode !== undefined) return cachedMode;
+  const raw = Config.str('runtime.transcode', 'auto');
+  const t = String(raw).trim().toLowerCase();
+  cachedMode = (t === 'on' || t === 'off') ? t : 'auto';
+  return cachedMode;
+}
 
 function probe(binPath) {
   try {
@@ -49,8 +70,9 @@ function resolveBin() {
   const candidates = [];
   const env = Log.env('HONGGUO_FFMPEG', null);
   if (env !== null && env !== '') candidates.push(env);
-  const cfg = Config.str('runtime.ffmpeg_path', null);
-  if (cfg !== null && cfg !== '') candidates.push(cfg);
+  const cfg = Config.get('runtime.ffmpeg_path');
+  const cfgStr = (cfg === null || cfg === undefined) ? '' : String(cfg).trim();
+  if (cfgStr !== '') candidates.push(cfgStr);
   candidates.push('ffmpeg');
   for (const c of candidates) {
     if (probe(c)) return c;
@@ -58,12 +80,21 @@ function resolveBin() {
   return null;
 }
 
-/** ffmpeg 是否可用（首次调用时探测并缓存）。 */
+/**
+ * 转码是否启用（首次调用时探测并缓存）。
+ * 开关为 off 时恒为 false 且不探测 ffmpeg；为 on 时探测不到会明确告警。
+ */
 function available() {
+  if (mode() === 'off') return false;
   if (cachedBin === undefined) {
     cachedBin = resolveBin();
     if (cachedBin === null) {
-      Log.info('ffmpeg 未找到：VVC 自动转码关闭（可设 HONGGUO_FFMPEG 或 runtime.ffmpeg_path）');
+      if (mode() === 'on') {
+        Log.warn('runtime.transcode=on 但找不到 ffmpeg：VVC 转码不可用'
+          + '（可设 HONGGUO_FFMPEG 或 runtime.ffmpeg_path）');
+      } else {
+        Log.info('ffmpeg 未找到：VVC 自动转码关闭（可设 HONGGUO_FFMPEG 或 runtime.ffmpeg_path）');
+      }
     } else {
       Log.info('ffmpeg 可用：' + cachedBin);
     }
@@ -71,10 +102,10 @@ function available() {
   return cachedBin !== null;
 }
 
-/** 返回探测到的 ffmpeg 路径（未探测时先探测）。 */
+/** 返回探测到的 ffmpeg 路径（未探测时先探测）；不可用或开关关闭时返回 null。 */
 function bin() {
   available();
-  return cachedBin;
+  return cachedBin === undefined ? null : cachedBin;
 }
 
 /**
@@ -180,6 +211,7 @@ function transcodeToAvc(src, dst, srcSize) {
 }
 
 module.exports = {
+  mode,
   available,
   bin,
   encoder,

@@ -782,16 +782,14 @@ async function getEpisodes(seriesId) {
   }
 }
 
-/** 批量取剧集元数据。 */
-async function getEpisodesBatch(seriesIds, batchSizeArg) {
+/** 批量取剧集元数据（逐剧串行复用单剧详情链路）。 */
+async function getEpisodesBatch(seriesIds) {
   const ids = [];
   const seen = new Set();
   for (const s of seriesIds) {
     const sid = s === null || s === undefined ? '' : String(s).trim();
     if (sid !== '' && !seen.has(sid)) { seen.add(sid); ids.push(sid); }
   }
-  // 单剧详情协议没有 batch_size；保留参数以兼容现有调用方。
-  void batchSizeArg;
   const out = Json.obj();
   const failed = [];
   const todo = [];

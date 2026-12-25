@@ -250,9 +250,7 @@ async function renewIdentity(rejectedDeviceId) {
  */
 async function takeIdentity() {
   if (identityExhausted && Date.now() - rotatedAt >= ROTATE_COOLDOWN_MS) {
-    const used = fetchesOnIdentity;
     await renewIdentity();
-    Log.info('播放身份已轮换（同一身份累计取流 ' + used + ' 次，主动换新）');
   }
   return getPlaybackDevice();
 }

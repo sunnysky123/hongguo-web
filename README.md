@@ -112,6 +112,7 @@ cd hongguo-web
 不想用脚本时也可以直接跑入口脚本（各平台通用）：
 
     node server/src/main.js                # 启动
+    node server/src/main.js --help         # 显示命令行帮助
     node server/src/main.js --config       # 查看生效配置
     node server/src/main.js --selftest     # 跑自检
     node server/src/main.js --stop         # 停掉在跑的实例
@@ -137,8 +138,13 @@ cd hongguo-web
 |---|---|---|
 | Node 运行时 | **>= 18**；发行包已内置 `node`（**Node.js LTS**，按目标平台） | 必需 |
 
-除此之外**不需要任何外部程序**：解密与 CENC 信令剥离全部由 Node 代码完成，
-不调用 ffmpeg，也不做转码（源流 H.264 / HEVC 原样直出，由浏览器解码）。
+除此之外**不强制依赖任何外部程序**：解密与 CENC 信令剥离全部由 Node 代码完成，
+源流（H.264 / HEVC）原样直出，由浏览器解码，不做转码。
+
+唯一可选的外部程序是 **ffmpeg**：仅当某一集上游**只有 ByteVC2（H.266/VVC）片源**时
+（浏览器没有 VVC 解码器），服务端可调用 ffmpeg 把它转成 H.264 后照常播放。
+环境里没有 ffmpeg 时这项兜底自动关闭，其余功能不受任何影响。详见
+「常见问题 → 提示『当前剧集不支持浏览器播放』」。
 
 ### Node 运行时从哪来
 
@@ -283,8 +289,10 @@ node -v          # 需 18+
 「播放结束（连播已关闭）」；播完最后一集提示「已播完最后一集」。
 单集播放（无剧集列表）时不会触发连播。
 
-> **不做转码**：服务端只剥离 CENC 信令，源流（H.264 / HEVC）原样直出。
+> **常规片源不做转码**：服务端只剥离 CENC 信令，源流（H.264 / HEVC）原样直出。
 > 主流浏览器的 `<video>` 都能解 HEVC，服务端再转一遍只会多花十几秒并损失画质。
+> 唯一例外是**只有 ByteVC2（VVC）片源**的分集——那种集浏览器解不了，会在
+> 环境有 ffmpeg 时自动转成 H.264（见「常见问题 → 不支持浏览器播放」）。
 >
 > 解密产物落在 `server/stream-cache/<vid>_<清晰度>.play.mp4`。
 > 注意扩展名是 `.play.mp4` 而非 `.mp4`（剥离 CENC 信令后会改名），
@@ -320,9 +328,10 @@ node -v          # 需 18+
 - 播放失败覆盖层里的**「下载本集」**走的是**同一条链路**，只是把范围收窄成当前这一集
   （`start === end`）：任务照样进前端任务表，顶栏「⤓」的角标与进度卡片里能看到它；
   单集播放（没有 `series_id`）时该按钮不显示，因为任务按剧建，没有剧就没有任务可排；
-- **只有 ByteVC2 片源的分集也能下载**（在线播放会提示「不支持浏览器播放」，
-  下载不受影响），落盘位置与批量下载一致（`download/<剧名>/第N集.mp4`），
-  成品同样是剥净 CENC 信令的普通 mp4；容器标签还会自动改写为标准 VVC
+- **只有 ByteVC2 片源的分集也能下载**（在线播放时若环境有 ffmpeg 会自动转码、
+  否则提示「不支持浏览器播放」；下载始终不受影响），落盘位置与批量下载一致
+  （`download/<剧名>/第N集.mp4`），成品同样是剥净 CENC 信令的普通 mp4，
+  **不会被转码**，仍是原始 VVC 码流；容器标签还会自动改写为标准 VVC
   （`bvc2`→`vvc1`、`bv2C`→`vvcC`），ffmpeg / VLC 4 / mpv 可直接打开。
   这类编码的播放器选择见常见问题「当前剧集不支持浏览器播放」。
 
@@ -399,6 +408,8 @@ curl -H "x-api-key: <你的 key>" "http://127.0.0.1:8000/rank?board=recommend"
 | GET | `/stream?vid=&quality=1080p` | **可播放**（服务端离线解密，支持 Range） |
 | GET | `/stream?series_id=&ep=1` | 同上，按集号 |
 | GET | `/prewarm?vid=` | **预热下一集**（后台解密落盘，立即返回，供自动连播用） |
+| POST | `/transcode/start` | **BVC2（VVC）集转码**（body `{vid}`，后台执行，立即返回 `{state}`）；环境没有 ffmpeg 时返回 `503 NO_FFMPEG` |
+| GET | `/transcode/status?vid=` | 查询转码进度（`transcoding` / `done` / `failed` / `idle`，失败带 `error`） |
 | GET | `/img?u=<URL>` | 图片代理（含 HEIC 转换） |
 | POST | `/download/task` | **下载剧集**（body `{series_id,start,end}`，后台执行，返回任务快照；`start === end` 就是下载单集） |
 | GET | `/download/task?id=` | 查询下载任务进度（`done`/`total`/`failed`/`status`） |
@@ -426,8 +437,8 @@ curl http://127.0.0.1:8000/health
 > `sign_backends` 是兼容旧版 consumers 的形状字段，
 > `url: "local"` 表示签名在本进程内完成，恒就绪；`probe` 只是当前签名实现的标识
 > （`medusa-v5`，列表、搜索、详情与播放统一由它产出三个签名头）。
-> 响应里已没有 `ffmpeg` / `transcode` / `h264_encoder` 字段：服务端不做转码，
-> 也从不调用外部程序。
+> 响应里没有 `ffmpeg` / `transcode` / `h264_encoder` 字段：转码能力不走 `/health` 暴露，
+> 前端通过 `POST /transcode/start` 的返回（`503 NO_FFMPEG`）来判断环境有没有 ffmpeg。
 
 ### 播放示例
 
@@ -506,6 +517,8 @@ curl -X POST -H "x-api-key: <key>" -H "Content-Type: application/json" \
 | `HONGGUO_DOWNLOAD_DIR` | `download` | 剧集下载目录（相对项目根目录），每剧一个子文件夹 | `runtime.download.dir` |
 | `HONGGUO_DOWNLOAD_CONCURRENCY` | `2` | 批量下载时的并发集数（1–8），调大可能拖慢播放 | `runtime.download.concurrency` |
 | `HONGGUO_CACHE_MAX_FILES` | `30` | 缓存文件数上限，超出后按最后修改时间删除最旧的；设为 `0` 表示不限 | `runtime.cache.max_files` |
+| `HONGGUO_TRANSCODE` | `auto` | VVC 集转码总开关：`auto` = 有 ffmpeg 就开（默认）；`on` = 强制开，找不到 ffmpeg 时启动日志明确告警；`off` = 强制关，即使环境里有 ffmpeg 也不转。非法值回落 `auto` | `runtime.transcode` |
+| `HONGGUO_FFMPEG` | 空 | ffmpeg 可执行文件路径，**仅用于 BVC2（VVC）集自动转 H.264**。不设时依次找 `runtime.ffmpeg_path` → `PATH` 上的 `ffmpeg`；三者都没有则转码关闭，其余功能不受影响。要求 ffmpeg ≥ 7.0（含 `vvc` 软解） | `runtime.ffmpeg_path` |
 | `HONGGUO_SESSION_API_KEY` | 空 | 设置后进入「托管模式」，固定单设备、禁止刷新登录态 | 无，仅环境变量 |
 | `HG_SIGN_LIST` | `1` | 列表接口是否签名。上游 landpage（`/latest`、`/browse`）未签名时返回 HTTP 200 + 0 字节，**请保持开启**；设为 `0` 会得到空列表 | 无，仅环境变量 |
 | `HG_SEARCH_MAX_ITEMS` | `20` | 搜索单页默认条数（上限 40）；请求带 `limit` 时以 `limit` 为准 | 无，仅环境变量 |
@@ -558,7 +571,7 @@ start.bat > run.log 2>&1
 node server/src/main.js --selftest
 ```
 
-覆盖 24 组共 **251 项**断言：
+覆盖 25 组共 **237 项**断言：
 
 | 组 | 内容 |
 |---|---|
@@ -585,16 +598,17 @@ node server/src/main.js --selftest
 | 21 | 分享链接解析：URL 提取、白名单主机校验、标题归一化与相似度打分 |
 | — | 季数解析（`第N季` / `第N部` / `（N）` / `Season N`、括号年份不误判、`titleScore`、关联关键词拼接） |
 | 22 | 制作方匹配（关联剧集过滤；空白 / 全角 / 大小写归一化、缺字段不过滤） |
+| 23 | 转码总开关（`auto` / `on` / `off`、大小写与空白归一化、非法值回落 auto、off 时不探测 ffmpeg）；`--help` 能打印用法且不会误启动服务 |
 
 这些都是踩坑后固化的回归基线，用于判断算法实现是否被改坏。
-预期结尾输出：
+预期结尾输出（断言数随迭代增长，以实际输出为准）：
 
 ```
-  结果：225/225 全部通过
+  结果：237/237 全部通过
 ```
 
 > 上表按 `section()` 的执行顺序排列；标 `—` 的一行是 `util/season` 段，
-> 紧跟组 21 之后、无编号，故组数（24）比编号段（23）多一个。
+> 紧跟组 21 之后、无编号，故组数（25）比编号段（24）多一个。
 > 断言项数会随迭代增长，**以 `--selftest` 实际输出的「通过/总数」为准**。
 
 自检不访问网络、不依赖任何外部服务，可在离线环境运行。
@@ -613,7 +627,7 @@ hongguo-web/
 │   └── pack.sh                打包 7 个平台发行版（内置 Node 运行时）
 ├── server/
 │   ├── src/                   Node 后端源码（零第三方依赖）
-│   │   ├── main.js            入口（--config / --stop / --selftest / --version）
+│   │   ├── main.js            入口（--help / --config / --stop / --selftest / --version）
 │   │   ├── launcher.js        启动编排（API 服务 + 浏览器）
 │   │   ├── server.js          HTTP 路由 + 鉴权 + 限流
 │   │   ├── selftest.js        自检套件
@@ -634,6 +648,7 @@ hongguo-web/
 │   │   │   ├── share-link.js  分享文案/链接解析（提取 series_id 与集号）
 │   │   │   ├── download.js    剧集批量下载（任务管理 / 重试 / 落盘）
 │   │   │   ├── stream.js      下载 + 解密 + remux
+│   │   │   ├── transcode.js   VVC → H.264 转码（可选，调用外部 ffmpeg）
 │   │   │   └── res.js         响应辅助（JSON/静态/Range）
 │   │   └── util/
 │   │       ├── config.js      配置加载（JSON + 环境变量覆盖）
@@ -742,10 +757,10 @@ HEVC 解码支持，就会这样——`readyState` 正常到 4、`videoWidth` �
    macOS / iOS 的 Safari 原生支持；
 3. Firefox 目前不支持 HEVC，遇到这类片源请换浏览器。
 
-> **为什么不内置转码**：本项目只做「解密 + 信令剥离」，源流 H.264 / HEVC
-> 原样交给浏览器。服务端转码要绑定几十 MB 的 ffmpeg 二进制、每集多花十几秒
-> 并损失画质，而主流浏览器早已能解 HEVC，代价远大于收益。
-> 实测 1080×1920 整集剥离信令约 1 秒（纯 JS 减壳）。
+> **为什么 HEVC 不转码**：本项目只做「解密 + 信令剥离」，源流 H.264 / HEVC
+> 原样交给浏览器。HEVC 主流浏览器早已能解，服务端再转一遍只会多花十几秒
+> 并损失画质，代价远大于收益。实测 1080×1920 整集剥离信令约 1 秒（纯 JS 减壳）。
+> 转码只留给浏览器**根本解不了**的 VVC 片源，见下一问。
 
 **Q：提示「当前剧集不支持浏览器播放」，有的集干脆播不了？**
 
@@ -767,12 +782,23 @@ A：这一集上游**只提供 ByteVC2 片源**，浏览器没有对应解码器
 （`1080p` 只是上游的标签，实际仍是 720p 级别。同期较早的分集还是 `bytevc1`，
 所以表现是「越新的集越容易遇到」。）
 
-**怎么办：** 与 HEVC 解码失败共用同一块提示层（标题就是「当前剧集不支持浏览器播放」），
-里面有「**下载本集**」按钮。下载走的是与在线播放相同的流水线
-（取直链 → 下载 → spade 解密 → 剥除 CENC 信令），
-成品落在下载目录（`download/<剧名>/第N集.mp4`，与「下载」按钮同一套任务体系），
-是**不带 DRM 的普通 mp4**，容器标签也已改写为标准 VVC，可以拿到任意设备上播放。
-批量下载（「下载」按钮）同样支持这类分集，不会再因编码不兼容整批失败。
+**怎么办：** 分两种情况。
+
+- **转码已启用**（`runtime.transcode` 为 `auto` 且环境里有 ffmpeg ≥ 7.0 含 `vvc` 软解，
+  或显式设为 `on`）：前端检测到本集只有 BVC2 后，会
+  自动调 `POST /transcode/start` 让服务端把它转成 H.264，状态栏显示
+  「本集是 H.266（VVC）片源，服务端转码中，首次约 1-2 分钟…」，转完直接照常播放。
+  产物落进 `stream-cache`，与普通集共用同一份缓存，**之后再看这集就是秒开**。
+  ffmpeg 的查找顺序：环境变量 `HONGGUO_FFMPEG` → 配置 `runtime.ffmpeg_path` → `PATH` 上的 `ffmpeg`。
+  编码器自动选：有 `libx264` 走 CRF 24 质量模式；只有硬编（`h264_mediacodec` /
+  `h264_v4l2m2m`，常见于 Android）时按源码率 95% 折算码率；都没有则转码关闭。
+- **转码不可用**（没有 ffmpeg，或开关设为 `off`）：与 HEVC 解码失败共用同一块提示层
+  （标题就是「当前剧集不支持浏览器播放」），
+  里面有「**下载本集**」按钮。下载走的是与在线播放相同的流水线
+  （取直链 → 下载 → spade 解密 → 剥除 CENC 信令），**下载始终不转码**，
+  成品落在下载目录（`download/<剧名>/第N集.mp4`，与「下载」按钮同一套任务体系），
+  是**不带 DRM 的普通 mp4**，容器标签也已改写为标准 VVC，可以拿到任意设备上播放。
+  批量下载（「下载」按钮）同样支持这类分集，不会再因编码不兼容整批失败。
 
 **播放器怎么选（重要）：** ByteVC2 是字节的私有**封装**，但**码流本身是标准
 H.266/VVC**。实测这一集（1080p / 30fps / 4223 帧）：把 mp4 里的视频样本抽出来
@@ -793,9 +819,11 @@ H.266/VVC**。实测这一集（1080p / 30fps / 4223 帧）：把 mp4 里的视�
 | ffmpeg / ffprobe | **可以**：整片解码 0 错误，`-c copy` 重封装或转 H.264 都行 |
 | 浏览器（Chrome / Edge / Firefox / Safari） | **不行**：都不支持 H.266 解码 |
 
-浏览器这条路仍然走不通：VVC 在浏览器里没有解码器，要让它直接播只能转成 H.264；
-转码需要绑定 ffmpeg、每集多花约半分钟（实测 1080p 整集 29 秒）、体积涨到 5 倍
-（6.8 MB → 33 MB），本项目不做这件事。遇到这种集，只能下载到本地用上面这些
+浏览器这条路仍然走不通：VVC 在浏览器里没有解码器，要让它直接播只能转成 H.264。
+本项目**不内置 ffmpeg**（发行包不带二进制、也不联网下载），但**环境里有就会自动用**
+（可用 `runtime.transcode=off` 关掉）：
+服务端用 ffmpeg 把 VVC 转成 H.264 并缓存，每集多花约半分钟（实测 1080p 整集 29 秒）、
+体积涨到数倍（6.8 MB → 33 MB）。没有 ffmpeg 时，遇到这种集只能下载到本地用上面这些
 播放器打开。
 
 > 顺带一提：这类分集在「自动预热」时只打一条 info 日志（
@@ -803,9 +831,34 @@ H.266/VVC**。实测这一集（1080p / 30fps / 4223 帧）：把 mp4 里的视�
 
 **Q：需要装 ffmpeg 吗？**
 
-A：不需要，也从不需要。解密用 Node 内置 `crypto`，剥离 CENC 信令走**纯 JS
+A：**不装也能完整使用**。解密用 Node 内置 `crypto`，剥离 CENC 信令走**纯 JS
 减壳**（删信令盒、修补盒尺寸、平移 chunk 偏移、原样流拷 mdat），全程不调用
-任何外部进程，产物即 `.play.mp4`。
+任何外部进程，产物即 `.play.mp4`。H.264 / HEVC 片源（绝大多数分集）从头到尾
+都不需要 ffmpeg。
+
+ffmpeg 只在一种情况下才有用：**某一集上游只有 ByteVC2（VVC）片源**。装上后
+这类集会自动转成 H.264 直接播放（见上一问）；不装则这类集只能下载后本地播放。
+要装的话，要求 **ffmpeg 7.0 及以上**（需要 `vvc` 软解），并把路径告诉本项目：
+
+| 方式 | 示例 |
+|---|---|
+| 环境变量 | `set HONGGUO_FFMPEG=C:\ffmpeg\bin\ffmpeg.exe`（Unix 用 `export`） |
+| 配置文件 | `server/config/config.json` 里把 `runtime.ffmpeg_path` 填成 ffmpeg 的绝对路径 |
+| 什么都不设 | 直接从 `PATH` 找 `ffmpeg` |
+
+启动后日志会打一行 `ffmpeg 可用：<路径>` 或
+`ffmpeg 未找到：VVC 自动转码关闭`，可以据此确认是否生效。
+
+**想明确控制开不开**，用总开关 `runtime.transcode`（或环境变量 `HONGGUO_TRANSCODE`）：
+
+| 取值 | 行为 |
+|---|---|
+| `auto`（默认） | 找得到 ffmpeg 就转，找不到就关——即上面描述的行为 |
+| `on` | 强制开启；找不到 ffmpeg 时**启动日志打 WARN**，而不是静默退回提示层 |
+| `off` | 强制关闭；即使 PATH 里有 ffmpeg 也不转码，BVC2 集一律走「下载后本地播放」 |
+
+非法取值（如 `yes`）按 `auto` 处理，不会报错。开关只影响 VVC 集，
+H.264 / HEVC 片源无论怎么设都不转码。
 
 只有文件布局超出减壳支持范围时（如 moov 在文件尾部）才生成不了成品：
 此时保留 `.raw.mp4`（内容已解密，仍带 CENC 信令，部分播放器会拒播），
