@@ -586,7 +586,7 @@ class Server {
         Res.fail(req, res, 400, 'series_ids 最多 200 个');
         return;
       }
-      const r = await Client.getEpisodesBatch(filtered, Json.optInt(payload.batch_size, 20));
+      const r = await Client.getEpisodesBatch(filtered);
       const items = r[0];
       const rows = [];
       for (const sid of filtered) {

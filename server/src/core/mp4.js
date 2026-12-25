@@ -78,10 +78,9 @@ class ByteArrayStore {
 
 /** 基于 fd（或 Node 风格随机访问文件对象）的存储实现：堆内存占用与文件大小解耦。 */
 class RafStore {
-  constructor(raf, bufSize) {
+  /** 读缓冲按需分配，不预分配。 */
+  constructor(raf) {
     this.raf = raf;
-    // 仅保留 bufSize 以对齐构造签名（实际读缓冲按需分配）
-    this.bufSize = Math.max(4096, bufSize | 0);
   }
 
   /** 取底层 fd：既接受 fs.openSync 返回的 fd，也接受带 .fd 的文件对象。 */

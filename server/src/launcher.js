@@ -10,6 +10,7 @@
  *   node server/src/main.js --config                # 打印当前生效配置后退出
  *   node server/src/main.js --stop                  # 停掉在跑的实例
  *   node server/src/main.js --selftest              # 跑自检
+ *   （--help / --version 由 main.js 处理，不进本模块）
  *
  * 启动即跑 API 服务：签名与解密都在本进程内完成，没有第二个组件，
  * 也就不存在“启停哪个服务”的选择。

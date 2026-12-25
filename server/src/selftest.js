@@ -15,13 +15,13 @@ const os = require('os');
 const path = require('path');
 
 const Mp4 = require('./core/mp4');
-const PureSign = require('./core/pure-sign');
 const Safeguards = require('./core/safeguards');
 const Spade = require('./core/spade');
 const AppSource = require('./service/app-source');
 const Client = require('./service/client');
 const ShareLink = require('./service/share-link');
 const Stream = require('./service/stream');
+const Transcode = require('./service/transcode');
 const KeyStore = require('./core/keystore');
 const Device = require('./core/device');
 const Config = require('./util/config');
@@ -626,7 +626,7 @@ function streamingDecrypt() {
     {
       const fd = fs.openSync(tmp, 'r+');
       try {
-        const store = new Mp4.RafStore(fd, 4096);
+        const store = new Mp4.RafStore(fd);
         const span = scanMoov(fixture);
         check('流式路径能定位 moov', span !== null, '');
         const moovBuf = fixture.subarray(span.start, span.end());
@@ -1355,6 +1355,73 @@ function copyrightMatch() {
     M('', '任意制作方') && M(null, '') && M(undefined, '任意'), '');
 }
 
+/**
+ * 23. 转码总开关（runtime.transcode / HONGGUO_TRANSCODE）与命令行帮助。
+ * 开关值在模块内缓存，所以每组用例都要改环境变量后 require 一个干净副本。
+ */
+async function transcodeSwitch() {
+  section('23. 转码总开关（auto / on / off）与 --help');
+  const key = require.resolve('./service/transcode');
+  const saved = process.env.HONGGUO_TRANSCODE;
+  const fresh = () => {
+    delete require.cache[key];
+    return require('./service/transcode');
+  };
+  try {
+    check('开关配置键已登记（runtime.transcode）',
+      Config.keys().includes('runtime.transcode'), '');
+
+    delete process.env.HONGGUO_TRANSCODE;
+    check('未设置时默认 auto', fresh().mode() === 'auto', '');
+
+    process.env.HONGGUO_TRANSCODE = 'off';
+    const off = fresh();
+    check('off 时开关值为 off', off.mode() === 'off', '');
+    check('off 时转码不可用', off.available() === false, '');
+    check('off 时不探测 ffmpeg（bin 返回 null）', off.bin() === null, '');
+
+    process.env.HONGGUO_TRANSCODE = 'on';
+    check('on 时开关值为 on', fresh().mode() === 'on', '');
+
+    // 大小写与空白都应归一化
+    process.env.HONGGUO_TRANSCODE = ' OFF ';
+    check('开关值大小写与空白归一化', fresh().mode() === 'off', '');
+
+    // 非法值回落 auto，而不是被当成「开」或「关」
+    process.env.HONGGUO_TRANSCODE = 'yes';
+    check('非法值回落 auto', fresh().mode() === 'auto', '');
+
+    // auto 与 on 都要探测 ffmpeg；这里只验证「不会因为开关直接返回 false」
+    delete process.env.HONGGUO_TRANSCODE;
+    const auto = fresh();
+    auto.available();
+    check('auto 时会探测 ffmpeg（结果为布尔且已缓存）',
+      typeof auto.available() === 'boolean' && typeof auto.bin() !== 'undefined', '');
+  } finally {
+    if (saved === undefined) delete process.env.HONGGUO_TRANSCODE;
+    else process.env.HONGGUO_TRANSCODE = saved;
+    delete require.cache[key];
+  }
+
+  // --help 必须真的打印帮助并退出，而不是被当成「无参数」去启动服务
+  // （回归：曾有版本不认 --help，直接 listen 端口导致 EADDRINUSE）
+  const Main = require('./main');
+  const origLog = console.log;
+  let helpOut = '';
+  console.log = (...a) => { helpOut += a.join(' ') + '\n'; };
+  let code = -1;
+  try {
+    code = await Main.main(['--help']);
+  } finally {
+    // 先还原 console.log 再断言，否则 check() 自己的输出也会被吞掉
+    console.log = origLog;
+  }
+  check('--help 退出码为 0', code === 0, 'code=' + code);
+  check('--help 打印了用法与选项列表',
+    helpOut.includes('用法') && helpOut.includes('--selftest'), '');
+  check('--help 不会误启动服务', !helpOut.includes('启动失败'), '');
+}
+
 // ==================== 入口 ====================
 
 async function run() {
@@ -1387,6 +1454,7 @@ async function run() {
     shareLink();
     seasonUtil();
     copyrightMatch();
+    await transcodeSwitch();
   } catch (e) {
     failed++;
     console.log('  ✗ 自检异常中断：' + e);
@@ -1402,7 +1470,13 @@ async function run() {
   console.log('  列表签名     ' + (Client.SIGN_LIST ? '开启（上游 landpage 需签名，关闭会返回 0 字节）' : '关闭'));
   console.log('  签名方式     统一由 core/medusa-v5.js 产出 x-khronos / x-helios / x-medusa');
   console.log('  播放签名     同上（列表、搜索、详情与播放共用一条签名链）');
-  console.log('  转码         不转码（源流 H.264 / HEVC 直出）');
+  const tc = Transcode.mode();
+  console.log('  转码         ' + (tc === 'off'
+    ? '已关闭（runtime.transcode=off）'
+    : (tc === 'on' ? '强制开启' : 'auto')
+      + (Transcode.available()
+        ? '，ffmpeg 可用：' + Transcode.bin()
+        : '，ffmpeg 不可用（BVC2 集将提示下载后本地播放）')));
   console.log('  Node         ' + process.version);
 
   console.log('');
