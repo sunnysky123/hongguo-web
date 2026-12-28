@@ -22,15 +22,15 @@
 
 ### 挑哪个包
 
-| 你的系统 | 下载的文件（`1.5.0` 为例） |
+| 你的系统 | 下载的文件（`1.5.1` 为例） |
 |---|---|
-| Windows x86-64（绝大多数 PC） | `hongguo-web-1.5.0-Windows-x64.zip` |
-| Windows ARM64（骁龙等 ARM 电脑） | `hongguo-web-1.5.0-Windows-arm.zip` |
-| Linux x86-64（主流发行版、x86 云服务器） | `hongguo-web-1.5.0-Linux-x64.zip` |
-| Linux ARM64（树莓派、ARM 云主机、ARM 发行版） | `hongguo-web-1.5.0-Linux-arm.zip` |
-| macOS Apple 芯片（M 系列） | `hongguo-web-1.5.0-macOS-arm.zip` |
-| **旧版 Linux**（x86-64，新版 Node 跑不动） | `hongguo-web-1.5.0-Linux-x64-node24.zip` |
-| **旧版 Linux**（ARM64，新版 Node 跑不动） | `hongguo-web-1.5.0-Linux-arm-node24.zip` |
+| Windows x86-64（绝大多数 PC） | `hongguo-web-1.5.1-Windows-x64.zip` |
+| Windows ARM64（骁龙等 ARM 电脑） | `hongguo-web-1.5.1-Windows-arm.zip` |
+| Linux x86-64（主流发行版、x86 云服务器） | `hongguo-web-1.5.1-Linux-x64.zip` |
+| Linux ARM64（树莓派、ARM 云主机、ARM 发行版） | `hongguo-web-1.5.1-Linux-arm.zip` |
+| macOS Apple 芯片（M 系列） | `hongguo-web-1.5.1-macOS-arm.zip` |
+| **旧版 Linux**（x86-64，新版 Node 跑不动） | `hongguo-web-1.5.1-Linux-x64-node24.zip` |
+| **旧版 Linux**（ARM64，新版 Node 跑不动） | `hongguo-web-1.5.1-Linux-arm-node24.zip` |
 
 > 文件名里的版本号就是 `package.json` 的 `version` 字段，
 > 和包内「平台说明.txt」末尾标的版本一致 —— 两者对得上就说明下对了。
@@ -65,7 +65,7 @@ bash: ./node/bin/node: cannot execute binary file
 ### 解压并确认结构
 
 用系统自带的解压工具（Windows 下右键「全部解压缩」，
-Linux / macOS 下 `unzip hongguo-web-1.5.0-*.zip`）解开后，进入解压出来的目录：
+Linux / macOS 下 `unzip hongguo-web-1.5.1-*.zip`）解开后，进入解压出来的目录：
 
 ```bash
 # Linux / macOS 示例：包内结构直接铺在当前目录
@@ -75,7 +75,7 @@ ls
 应看到 `web/`、`server/`、`scripts/`、
 `node/` 以及「平台说明.txt」。`node/` 就是内置的 Node.js LTS 运行时，**无需再装 Node**。
 
-* Windows 资源管理器会多套一层 `hongguo-web-1.5.0-Windows-x64\` 同名文件夹，进不去记得再钻一层。
+* Windows 资源管理器会多套一层 `hongguo-web-1.5.1-Windows-x64\` 同名文件夹，进不去记得再钻一层。
 * 命令行 `unzip` 不会自动套文件夹，包内结构直接铺在当前目录。
 
 包内结构就是完整可运行的程序，后面所有命令都在这个目录里执行。
@@ -129,6 +129,20 @@ cd hongguo-web
 之所以轮询而不是固定延时，是因为 `Server.start()` 返回时端口虽已在听，
 前端页面还要等密钥就绪才能真正可用，过早打开会看到空白页。
 临时不想自动打开，见「六、配置项」的 `HG_OPEN_BROWSER`。
+
+### 启动时检查新版本
+
+服务启动后会向 [GitHub Releases](https://github.com/sunnysky123/hongguo-web/releases)
+查询一次最新版本，与本地 `package.json` 的版本号比较：
+
+- **有新版本**：控制台打印一行提示，含最新版本号与该版本的发布页地址。
+  只提示、不自动下载、不自动安装，是否更新由你决定。
+- **已是最新**（或本地版本高于已发布版本，如正在跑源码）：不打印任何内容。
+- **查询失败**（断网、被墙、GitHub 限流、返回了非 JSON 内容）：只打印一行
+  「版本检查未完成」并附发布页地址，**服务照常运行**，不会因此报错或退出。
+
+检查在服务就绪后异步进行，不阻塞启动；整个请求有 8 秒超时。
+不想联网检查，见「六、配置项」的 `HG_CHECK_UPDATE`。
 
 ---
 
@@ -533,6 +547,7 @@ curl -X POST -H "x-api-key: <key>" -H "Content-Type: application/json" \
 | `HG_SWEEP_INTERVAL_MS` | `60` | 后台清扫（缓存/限流桶）间隔，**单位秒**（默认 60 秒） | `runtime.sweep_interval_ms` |
 | `HG_APPSOURCE_DEBUG` | 空 | 设为 `1` 打印 App 取址链路调试日志（定位取流/签名问题用） | 无，仅环境变量 |
 | `HG_OPEN_BROWSER` | 空（跟随配置） | 设为 `0` 时服务就绪后不自动打开浏览器 | `launcher.open_browser` |
+| `HG_CHECK_UPDATE` | 空（跟随配置，默认开启） | 设为 `0` 时启动后不检查新版本 | `launcher.check_update` |
 | `WEB_DIR` | `<项目根>/web` | 前端目录 | 无，仅环境变量 |
 
 > 「配置文件」列给出该环境变量在 `server/config/config.json` 里对应的键名，
@@ -649,6 +664,7 @@ hongguo-web/
 │   │   │   ├── download.js    剧集批量下载（任务管理 / 重试 / 落盘）
 │   │   │   ├── stream.js      下载 + 解密 + remux
 │   │   │   ├── transcode.js   VVC → H.264 转码（可选，调用外部 ffmpeg）
+│   │   │   ├── update-check.js 启动时向 GitHub Releases 查一次新版本（只提示，不自动安装）
 │   │   │   └── res.js         响应辅助（JSON/静态/Range）
 │   │   └── util/
 │   │       ├── config.js      配置加载（JSON + 环境变量覆盖）

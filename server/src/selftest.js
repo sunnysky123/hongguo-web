@@ -2,7 +2,7 @@
 /**
  * 自检套件。
  *
- * 共 23 组算法与环境探测基线，全部用例不依赖网络与外部服务。
+ * 共 24 组算法与环境探测基线，全部用例不依赖网络与外部服务。
  *
  * 运行态适配层：
  *  - 环境变量注入                   ->  process.env
@@ -1422,6 +1422,87 @@ async function transcodeSwitch() {
   check('--help 不会误启动服务', !helpOut.includes('启动失败'), '');
 }
 
+/**
+ * 24. 启动时版本检查（纯逻辑，不联网）。
+ *
+ * 用注入的 fetch 伪造 GitHub 响应，覆盖「有更新 / 已最新 / 本地更新 /
+ * 认不出版本号 / 网络失败 / 关闭开关」六条路径。关键回归点：
+ * 网络失败与格式异常绝不能抛到启动流程里。
+ */
+async function updateCheck() {
+  section('24. 启动时版本检查（GitHub Releases）');
+  const UpdateCheck = require('./service/update-check');
+  const PV = UpdateCheck.parseVersion;
+  const CV = UpdateCheck.compareVersions;
+
+  check('开关配置键已登记（launcher.check_update）',
+    Config.keys().includes('launcher.check_update'), '');
+
+  // 版本号解析
+  check('parseVersion: 裸版本 1.5.0', String(PV('1.5.0')) === '1,5,0', '');
+  check('parseVersion: 带 v 前缀 v1.5.0', String(PV('v1.5.0')) === '1,5,0', '');
+  check('parseVersion: 两段版本补 patch（1.5 -> 1.5.0）', String(PV('1.5')) === '1,5,0', '');
+  check('parseVersion: 空值返回 null', PV('') === null && PV(null) === null, '');
+  check('parseVersion: 预发布后缀视为不可比较（1.5.0-beta）', PV('1.5.0-beta') === null, '');
+  check('parseVersion: 非数字返回 null', PV('abc') === null, '');
+
+  // 版本号比较
+  check('compareVersions: 1.6.0 > 1.5.0', CV('1.6.0', '1.5.0') === 1, '');
+  check('compareVersions: 1.5.0 = v1.5.0（v 前缀不影响）', CV('1.5.0', 'v1.5.0') === 0, '');
+  check('compareVersions: 1.5.0 < 1.5.1', CV('1.5.0', '1.5.1') === -1, '');
+  check('compareVersions: 1.10.0 > 1.9.0（按数字而非字符串比）', CV('1.10.0', '1.9.0') === 1, '');
+  check('compareVersions: 任一边非法返回 null', CV('x', '1.0.0') === null, '');
+
+  // 从响应体抽取版本号
+  check('extractLatestVersion: 取 tag_name',
+    UpdateCheck.extractLatestVersion('{"tag_name":"v1.6.0"}') === 'v1.6.0', '');
+  check('extractLatestVersion: 无 tag_name 时从 name 抠版本号',
+    UpdateCheck.extractLatestVersion('{"name":"红果web 1.6.0"}') === '1.6.0', '');
+  check('extractLatestVersion: 垃圾响应返回 null',
+    UpdateCheck.extractLatestVersion('<html>not json</html>') === null, '');
+  // 整体流程（注入 fetch 与 log，不联网）
+  const run = async (current, body, fetchImpl) => {
+    const logs = [];
+    const r = await UpdateCheck.check({
+      current,
+      log: (m) => logs.push(m),
+      fetch: fetchImpl || (() => Promise.resolve(body)),
+    });
+    return { r, logs };
+  };
+
+  const upd = await run('1.5.0', '{"tag_name":"v1.6.0","html_url":"https://github.com/sunnysky123/hongguo-web/releases/tag/v1.6.0"}');
+  check('有新版本时 state=update', upd.r.state === 'update' && upd.r.latest === 'v1.6.0', '');
+  check('有新版本时打印一行提示且含下载地址',
+    upd.logs.length === 1 && upd.logs[0].includes('v1.6.0') && upd.logs[0].includes('releases/tag/v1.6.0'),
+    upd.logs.join(' | '));
+
+  const same = await run('1.5.0', '{"tag_name":"v1.5.0"}');
+  check('已是最新时 state=latest 且不打印', same.r.state === 'latest' && same.logs.length === 0, '');
+
+  const newer = await run('1.7.0', '{"tag_name":"v1.6.0"}');
+  check('本地高于远端时视为 latest 且不打印', newer.r.state === 'latest' && newer.logs.length === 0, '');
+
+  const bad = await run('1.5.0', '{"tag_name":"not-a-version"}');
+  check('远端版本号认不出时 state=error 且不抛异常',
+    bad.r.state === 'error' && bad.logs.length === 1, '');
+
+  // 被网关/代理替换成 HTML 错误页时（HTTP 200 + HTML），也必须安静地失败
+  const html = await run('1.5.0', '<html><body>Blocked</body></html>');
+  check('HTML 响应体时 state=error 且不抛异常',
+    html.r.state === 'error' && html.logs.length === 1, html.logs.join(' | '));
+
+  const netFail = await run('1.5.0', null, () => Promise.reject(new Error('ECONNRESET')));
+  check('网络失败时 state=error 且不抛异常',
+    netFail.r.state === 'error' && netFail.r.message === 'ECONNRESET', netFail.logs.join(' | '));
+
+  const unknown = await run('unknown', '{"tag_name":"v1.6.0"}');
+  check('本地版本号为 unknown 时跳过、不发请求', unknown.r.state === 'skipped', '');
+
+  check('接口地址指向本项目 Releases latest',
+    UpdateCheck.API_URL === 'https://api.github.com/repos/sunnysky123/hongguo-web/releases/latest', '');
+}
+
 // ==================== 入口 ====================
 
 async function run() {
@@ -1455,6 +1536,7 @@ async function run() {
     seasonUtil();
     copyrightMatch();
     await transcodeSwitch();
+    await updateCheck();
   } catch (e) {
     failed++;
     console.log('  ✗ 自检异常中断：' + e);

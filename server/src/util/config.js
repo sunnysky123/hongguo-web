@@ -30,6 +30,7 @@ const ENV_OF = {
   'api.port': 'PORT',
   // ---- 启动器行为 ----
   'launcher.open_browser': 'HG_OPEN_BROWSER',
+  'launcher.check_update': 'HG_CHECK_UPDATE',
   // ---- 运行时调优 ----
   'runtime.data_dir': 'HONGGUO_DATA_DIR',
   'runtime.device_id': 'HG_DEVICE_ID',

@@ -44,6 +44,7 @@ function printHelp() {
   console.log('    HONGGUO_CACHE_MAX_FILES       缓存文件数上限（默认 30，0 表示不限）');
   console.log('    HONGGUO_TRANSCODE             VVC 集转码开关：auto（默认）/ on / off');
   console.log('    HONGGUO_FFMPEG                ffmpeg 路径（仅 VVC 集转码用，不设则找 PATH）');
+  console.log('    HG_CHECK_UPDATE               启动时检查新版本：默认开，设为 0 关闭');
   console.log();
   console.log('  配置文件：' + (Config.loadedFrom() || '未找到（使用内置默认值）'));
   console.log();

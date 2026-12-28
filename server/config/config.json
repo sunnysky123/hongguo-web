@@ -11,7 +11,9 @@
   "launcher": {
     "_说明": "启动器自身行为",
     "open_browser": true,
-    "_open_browser提示": "设为 false 启动后不自动打开浏览器"
+    "_open_browser提示": "设为 false 启动后不自动打开浏览器",
+    "check_update": true,
+    "_check_update提示": "设为 false 启动后不检查新版本。开启时启动后会向 GitHub Releases 查一次最新版本，发现新版仅在控制台打印一行提示，不会自动下载安装；网络不通时静默跳过。可用环境变量 HG_CHECK_UPDATE 覆盖"
   },
   "upstream": {
     "_说明": "上游接口参数（原 content-config.json，固定值，一般不需要修改）",
