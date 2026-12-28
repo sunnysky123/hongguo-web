@@ -103,10 +103,29 @@ async function main(args = process.argv.slice(2)) {
     openBrowserWhenReady(apiPort);
   }
 
+  // 启动后查一次新版本：只打印、不阻塞、失败静默。
+  if (Config.bool('launcher.check_update', true)) {
+    checkUpdateOnce();
+  }
+
   // 阻塞主线程：Node 的 http server 是非 daemon 句柄，main 返回后
   // 进程也不会退出，但显式等待能确保 Ctrl-C / SIGTERM 走默认退出
   // 流程，进程状态由 /health 与浏览器体现，控制台不补状态行。
   await awaitShutdown();
+}
+
+/**
+ * 启动后查一次新版本（只打印一行提示）。
+ *
+ * 不 await：更新检查要联网，网络慢或被墙时不能拖住服务就绪；
+ * 也不让未完成的请求拖住进程退出 —— 超时由模块内的 8s 兜底，
+ * 这里的 Promise 异常全部在模块内吞掉，不会再往外抛。
+ * 查到新版本只打印下载地址，不自动下载、不自动安装。
+ */
+function checkUpdateOnce() {
+  require('./service/update-check').check().catch((e) => {
+    Log.warn('版本检查任务异常：' + (e && e.message ? e.message : e));
+  });
 }
 
 /**
@@ -266,6 +285,7 @@ function printConfig() {
   console.log('    version       : ' + Config.version());
   console.log('    api.host       : ' + Config.str('api.host', '127.0.0.1'));
   console.log('    api.port       : ' + Config.num('api.port', 8000));
+  console.log('    检查更新       : ' + (Config.bool('launcher.check_update', true) ? '开启' : '关闭'));
   console.log('    签名方式       : ' + '进程内签名（medusa-v5，内置）');
   // data_dir 只承载视频缓存（落在 server/stream-cache）；设备身份与
   // 密钥（均落在 apikeys.json）固定位于 server/config，不随本项变化。
