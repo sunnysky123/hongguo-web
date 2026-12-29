@@ -40,6 +40,16 @@ function send(req) {
   return sendOnce(req, follow ? 5 : 0);
 }
 
+/**
+ * 图片代理等高频小请求复用的 keep-alive 连接池。
+ * 默认 Agent 每次请求都新建 TCP+TLS 连接（封面这类几十 KB 的小文件，
+ * 握手耗时往往超过传输本身），这里按协议各持一个长连接池。
+ */
+const keepAliveAgents = {
+  'http:': new http.Agent({ keepAlive: true, maxSockets: 16 }),
+  'https:': new https.Agent({ keepAlive: true, maxSockets: 16 }),
+};
+
 function sendOnce(req, redirectsLeft) {
   return new Promise((resolve, reject) => {
     let u;
@@ -64,6 +74,7 @@ function sendOnce(req, redirectsLeft) {
       method,
       headers,
       timeout: req.timeoutMs || 30000,
+      ...(req.keepAlive ? { agent: keepAliveAgents[u.protocol] } : {}),
     }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));

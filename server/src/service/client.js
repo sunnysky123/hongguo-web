@@ -523,6 +523,9 @@ async function search(query, maxItemsArg) {
 /**
  * App 签名搜索的一页（/reading/bookapi/search/tab/v 综合 tab）。
  *
+ * 上游首页只给 6 格、后续页 10 格，且忽略 count 参数（见 appSearchCore），所以这里的
+ * 「一页」是本项目对外的交付单位，由若干上游页累积而成。
+ *
  * search 接口的 passback/search_id/offset 是上游游标，跨页必须原样回传，
  * 否则每次都从第 1 页重查。
  *
@@ -573,7 +576,10 @@ async function appSearchCore(query, limit, skipN, state) {
 
   // 连续翻上游直到攒够要交付的那一页（skip 之后的 limit 条）
   const want = skipN + limit;
-  // 上游每页 count=10 且要过滤掉无集数的条目，多留些轮次以免深翻页时凑不满
+  // 上游搜索首页（offset=0）固定只返回 6 格，第 2 页起每页 10 格；其中无集数的条目
+  // （小说等）会被 parseSearchCell 过滤掉，所以每页有效条数在 2~10 之间。
+  // 上游完全忽略 count 参数（实测传 10/20/30/50/100/1000 返回条数不变），因此不传 count。
+  // 想一次多拿只能多翻几页；每页都要带上一页返回的 passback / search_id，无法并行。
   for (let page = 0; page < 60; page++) {
     // 注意：hasMore 初值为 false，不能在首轮就用它判断退出，
     // 否则第一页都抓不到（搜索恒返回 0 条）。首次无条件抓一轮。
@@ -584,7 +590,6 @@ async function appSearchCore(query, limit, skipN, state) {
     q.tab_name = 'feed';
     q.search_source = '1';
     q.offset = String(offset);
-    q.count = '10';
     q.use_correct = 'true';
     if (passback !== '') q.passback = passback;
     if (searchId !== '') q.search_id = searchId;

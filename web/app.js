@@ -58,33 +58,62 @@
    *   滚动容器中不触发,滚动容器识别不可靠。这里用 document 捕获阶段的
    *   scroll 事件(捕获能收到任何后代滚动容器的滚动)+ rAF 节流,
    *   直接 getBoundingClientRect 判定,行为可预期。
+   *   进入加载窗口的图片先排队,同时最多 6 张在途,按离视口的距离由近到远
+   *   分配连接;窗口外(距视口 200px 以上)的封面不请求。
    * Prefetch —— 动态预加载框架:带并发上限与缓存淘汰的请求队列,
    *   网络差(saveData/2g)时自动降级跳过预取。
    */
   const Perf = (() => {
-    const NEAR = 500;            // 图片提前量:距视口 500px 内开始加载
+    const NEAR = 200;            // 图片提前量:距视口 200px 内开始加载
     const SENT_NEAR = 300;       // 哨兵提前量:距视口 300px 内触发
+    const MAX_LOADING = 6;       // 同时在途的封面数:与浏览器单域名连接数一致,
+                                 // 再多也只是在浏览器里排队,还会挤占接口请求
     const imgs = new Set();      // 待加载 img[data-src]
+    const queue = [];            // 已进入加载窗口、等待分配连接的 img(按距离视口排序)
     const sentinels = new Map(); // 哨兵元素 -> 触发回调(执行一次即解除)
+    let loading = 0;             // 已设 src、尚未 load/error 的图片数
     let ticking = false;
 
-    function loadImage(img) {
-      imgs.delete(img);
-      if (!img || img.dataset.loaded) return;
-      img.dataset.loaded = '1';
-      const src = img.dataset.src;
-      if (!src) return;
+    function start(img) {
+      loading += 1;
+      const done = () => {
+        loading -= 1;
+        img.removeEventListener('load', done);
+        img.removeEventListener('error', done);
+        pump();
+      };
+      img.addEventListener('load', done);
+      img.addEventListener('error', done);
       img.decoding = 'async';
-      img.src = src; // 失败兜底沿用模板里的 onerror 属性
+      img.src = img.dataset.src; // 失败兜底沿用模板里的 onerror 属性
+    }
+
+    function pump() {
+      while (loading < MAX_LOADING && queue.length) {
+        const img = queue.shift();
+        // 排队期间被卸载(列表重绘 / 滚出窗口)的直接跳过
+        if (!img.isConnected || img.dataset.loaded || !img.dataset.src) continue;
+        img.dataset.loaded = '1';
+        start(img);
+      }
     }
 
     function sweep() {
       ticking = false;
       const vh = window.innerHeight || document.documentElement.clientHeight;
+      const due = [];
       for (const img of Array.from(imgs)) {
         if (!img.isConnected) { imgs.delete(img); continue; } // 已被卸载
         const r = img.getBoundingClientRect();
-        if (r.width > 0 && r.top < vh + NEAR && r.bottom > -NEAR) loadImage(img);
+        if (r.width > 0 && r.top < vh + NEAR && r.bottom > -NEAR) {
+          imgs.delete(img);
+          due.push({ img, top: r.top });
+        }
+      }
+      if (due.length) {
+        due.sort((a, b) => a.top - b.top);
+        for (const d of due) queue.push(d.img);
+        pump();
       }
       for (const [el, cb] of Array.from(sentinels)) {
         if (!el.isConnected) { sentinels.delete(el); continue; }
@@ -292,7 +321,7 @@
   function coverImgHtml(cover, alt = '') {
     const img = coverUrl(cover);
     return img
-      ? `<img data-src="${esc(img)}" alt="${esc(alt)}"
+      ? `<img data-src="${esc(img)}" alt="${esc(alt)}" loading="lazy" decoding="async"
            onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'ph',textContent:'无封面'}))">`
       : `<div class="ph">无封面</div>`;
   }
@@ -479,6 +508,25 @@
   }
 
   // ---------- 渲染 ----------
+  /**
+   * 列表接口在途时的骨架屏：与真实卡片同一套 grid / aspect-ratio，
+   * 条数按视口估算一到两行，首屏数据到达后整体替换，不会跳动。
+   */
+  function skeletonCardsHtml() {
+    const cols = Math.max(2, Math.min(8, Math.floor((view.clientWidth || 900) / 165)));
+    let cards = '';
+    for (let i = 0; i < cols * 2; i++) {
+      cards += '<article class="card sk" aria-hidden="true"><div class="poster"></div>'
+        + '<h3 class="title"></h3><div class="tags"></div></article>';
+    }
+    return cards;
+  }
+
+  function skeletonHtml(label) {
+    return `${label ? `<div class="loading sk-label">${esc(label)}</div>` : ''}`
+      + `<div class="grid" id="grid">${skeletonCardsHtml()}</div>`;
+  }
+
   function cardTemplate(item) {
     const badge = (item.tags && item.tags[0])
       ? `<span class="badge">${esc(item.tags[0])}</span>` : '';
@@ -705,7 +753,7 @@
     document.querySelectorAll('.tab').forEach((b) => {
       b.classList.toggle('active', b.dataset.tab === tab);
     });
-    view.innerHTML = '<div class="loading">加载中…</div>';
+    view.innerHTML = skeletonHtml('加载中…');
     setStatus('请求中…');
     try {
       if (tab === 'home') await loadRank('recommend', '推荐榜', false, refresh);
@@ -716,6 +764,13 @@
       handleError(e);
     }
   }
+
+  /**
+   * 所有剧集卡片列表（推荐 / 榜单 / 最新 / 筛选 / 搜索）的每页条数，首屏与续页同值。
+   * 列表接口冷缓存时要串行翻若干上游页，每页条数直接决定等待时间；统一取 12 条
+   * 快速出一屏，其余通过「加载更多」补齐。调整时只改这里。
+   */
+  const PAGE_LIMIT = 12;
 
   /** 榜单页可切换的三个榜单，取值需与后端 /rank 的 board 对应。 */
   const RANK_BOARDS = [['recommend', '推荐榜'], ['hot', '热播榜'], ['new', '新剧榜']];
@@ -742,11 +797,12 @@
       if (!chip) return;
       const b = chip.dataset.b;
       if (!b) return;
-      // 先就地高亮并把网格换成加载中，section-head 保持不动，
+      // 先就地高亮并把网格换成骨架屏，section-head 保持不动，
       // 按钮不会在等待响应期间消失
       box.querySelectorAll('.chip').forEach((c) => c.classList.toggle('on', c === chip));
       const grid = $('grid');
-      if (grid) grid.innerHTML = '<div class="loading">加载中…</div>';
+      if (grid) grid.innerHTML = skeletonCardsHtml();
+      else view.innerHTML = skeletonHtml();
       setStatus('请求中…');
       try {
         await loadRank(b, chip.textContent, true);
@@ -761,7 +817,7 @@
    * 「推荐」tab 复用本函数但不显示按钮，故默认关闭。
    */
   async function loadRank(board, title, withChips, refresh = false) {
-    const j = await api(`/rank?board=${encodeURIComponent(board)}&limit=30${refresh ? '&refresh=true' : ''}`);
+    const j = await api(`/rank?board=${encodeURIComponent(board)}&limit=${PAGE_LIMIT}${refresh ? '&refresh=true' : ''}`);
     state.items = j.items || [];
     view.innerHTML = `<div class="section-head"><h2>${esc(withChips ? '榜单' : (title || j.name || '榜单'))}</h2>
       ${withChips ? rankChipsHtml(board) : ''}
@@ -778,7 +834,7 @@
   /** 榜单续页：走 offset 分页路径，直接取上游下一段。 */
   async function fetchRankMore(board, title) {
     await fetchPageInto('grid', () => ({
-      url: `/rank?board=${encodeURIComponent(board)}&limit=30&offset=${inf.offset}`,
+      url: `/rank?board=${encodeURIComponent(board)}&limit=${PAGE_LIMIT}&offset=${inf.offset}`,
       pick: (j) => j.items,
       offsetOf: (j) => j.next_offset,
     }));
@@ -796,7 +852,7 @@
   }
 
   async function loadLatest(genre, onlyToday, refresh = false) {
-    const j = await api(`/latest?genre=${genre}&only_today=${onlyToday}&limit=60${refresh ? '&refresh=true' : ''}`);
+    const j = await api(`/latest?genre=${genre}&only_today=${onlyToday}&limit=${PAGE_LIMIT}${refresh ? '&refresh=true' : ''}`);
     state.items = j.items || [];
     view.innerHTML = `<div class="section-head">
         <h2>最新上架</h2>
@@ -810,9 +866,9 @@
     $('genreChips').addEventListener('click', async (e) => {
       const chip = e.target.closest('.chip');
       const g = chip && chip.dataset.g;
-      if (g) { view.innerHTML = '<div class="loading">加载中…</div>'; await loadLatest(g, onlyToday); return; }
+      if (g) { view.innerHTML = skeletonHtml('加载中…'); await loadLatest(g, onlyToday); return; }
       if (e.target.id === 'todayChip') {
-        view.innerHTML = '<div class="loading">加载中…</div>';
+        view.innerHTML = skeletonHtml('加载中…');
         await loadLatest(genre, !onlyToday);
       }
     });
@@ -824,7 +880,7 @@
   /** 最新上架续页：把已看过的 id 一起回传，上游据此去重。 */
   async function fetchLatestMore(genre, onlyToday) {
     await fetchPageInto('grid', () => ({
-      url: `/latest?genre=${genre}&only_today=${onlyToday}&limit=60&offset=${inf.offset}&seen=${encodeURIComponent(seenParam())}`,
+      url: `/latest?genre=${genre}&only_today=${onlyToday}&limit=${PAGE_LIMIT}&offset=${inf.offset}&seen=${encodeURIComponent(seenParam())}`,
       pick: (j) => j.items,
       offsetOf: (j) => j.next_offset,
     }));
@@ -954,10 +1010,10 @@
     async function doBrowse() {
       const box = $('browseResult');
       const my = ++browseSeq;
-      box.innerHTML = '<div class="loading">加载中…</div>';
+      box.innerHTML = skeletonCardsHtml();
       setStatus('浏览请求中…');
       const buildQuery = (off) => {
-        const p = new URLSearchParams({ genre: sel.genre, sort: sel.sort, limit: '60' });
+        const p = new URLSearchParams({ genre: sel.genre, sort: sel.sort, limit: String(PAGE_LIMIT) });
         if (sel.theme.size) p.set('theme', [...sel.theme].join(','));
         if (sel.days.size) p.set('days', [...sel.days][0]);
         if (off > 0) {
@@ -1272,10 +1328,19 @@
     return 0;
   }
 
-  /** 从首页卡片里取封面（历史/收藏需要封面时复用已渲染的 DOM） */
+  /**
+   * 从首页卡片里取封面（历史/收藏需要封面时复用已渲染的 DOM）。
+   * 卡片 img 上存的是 /img 代理地址，这里还原成原始封面 URL，
+   * 因为历史/收藏随后还会经 coverUrl() 做白名单校验与重新代理。
+   */
   function findCardCover(sid) {
+    const item = state.items.find((x) => String(x.series_id) === String(sid));
+    if (item && item.cover) return item.cover;
     const el = view.querySelector(`.card[data-sid="${CSS.escape(String(sid))}"] .poster img`);
-    return el ? el.getAttribute('src') : '';
+    if (!el) return '';
+    const proxied = el.dataset.src || el.getAttribute('src') || '';
+    const m = /^[^?#]*\/img\?url=([^&]*)/.exec(proxied);
+    try { return m ? decodeURIComponent(m[1]) : proxied; } catch { return proxied; }
   }
 
   /**
@@ -2937,12 +3002,15 @@
     }
   });
 
+  // 搜索上游首页只给 6 格、后续页 10 格（且忽略 count 参数，见后端 appSearchCore 注释），
+  // 12 条约等于两次上游请求，不会多翻一页只为凑最后几条；冷缓存约 2.5~3s。
+
   async function doSearch(q) {
     document.querySelectorAll('.tab').forEach((b) => b.classList.remove('active'));
-    view.innerHTML = '<div class="loading">搜索中…</div>';
+    view.innerHTML = skeletonHtml('搜索中…');
     setStatus(`搜索「${q}」…`);
     try {
-      const j = await api(`/search?q=${encodeURIComponent(q)}&limit=30`);
+      const j = await api(`/search?q=${encodeURIComponent(q)}&limit=${PAGE_LIMIT}`);
       const items = j.results || [];
       state.items = items;
       view.innerHTML = `<div class="section-head"><h2>搜索「${esc(q)}」</h2>
@@ -2959,7 +3027,7 @@
   /** 搜索续页。 */
   async function fetchSearchMore(q) {
     await fetchPageInto('grid', () => ({
-      url: `/search?q=${encodeURIComponent(q)}&limit=30&offset=${inf.offset}`,
+      url: `/search?q=${encodeURIComponent(q)}&limit=${PAGE_LIMIT}&offset=${inf.offset}`,
       pick: (j) => j.results,
       offsetOf: (j) => j.next_offset,
     }));

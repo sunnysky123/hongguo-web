@@ -305,6 +305,26 @@ body {
 }
 .empty .big { font-size: 40px; display: block; margin-bottom: 10px; }
 
+/* 列表骨架屏：接口在途时占住与真实卡片相同的位置，数据到达后整体替换 */
+.loading.sk-label { padding: 18px 0 4px; }
+.card.sk { pointer-events: none; cursor: default; }
+.card.sk:hover { transform: none; }
+.card.sk .poster,
+.card.sk .title,
+.card.sk .tags {
+  background: linear-gradient(100deg, var(--bg-elev2) 30%, var(--bg-elev) 50%, var(--bg-elev2) 70%);
+  background-size: 200% 100%;
+  animation: hg-shimmer 1.3s linear infinite;
+  border-radius: var(--radius);
+}
+.card.sk .poster { box-shadow: none; }
+.card.sk .title { height: 16px; margin: 8px 0 6px; width: 80%; border-radius: 6px; }
+.card.sk .tags { height: 12px; margin: 0; width: 55%; border-radius: 6px; }
+@keyframes hg-shimmer { to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .card.sk .poster, .card.sk .title, .card.sk .tags { animation: none; }
+}
+
 /* 「加载更多」卡片：grid 的最后一个子元素，点击加载下一页 */
 .more-card {
   cursor: pointer;
