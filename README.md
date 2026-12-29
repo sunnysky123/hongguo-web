@@ -22,15 +22,15 @@
 
 ### 挑哪个包
 
-| 你的系统 | 下载的文件（`1.5.1` 为例） |
+| 你的系统 | 下载的文件（`1.5.2` 为例） |
 |---|---|
-| Windows x86-64（绝大多数 PC） | `hongguo-web-1.5.1-Windows-x64.zip` |
-| Windows ARM64（骁龙等 ARM 电脑） | `hongguo-web-1.5.1-Windows-arm.zip` |
-| Linux x86-64（主流发行版、x86 云服务器） | `hongguo-web-1.5.1-Linux-x64.zip` |
-| Linux ARM64（树莓派、ARM 云主机、ARM 发行版） | `hongguo-web-1.5.1-Linux-arm.zip` |
-| macOS Apple 芯片（M 系列） | `hongguo-web-1.5.1-macOS-arm.zip` |
-| **旧版 Linux**（x86-64，新版 Node 跑不动） | `hongguo-web-1.5.1-Linux-x64-node24.zip` |
-| **旧版 Linux**（ARM64，新版 Node 跑不动） | `hongguo-web-1.5.1-Linux-arm-node24.zip` |
+| Windows x86-64（绝大多数 PC） | `hongguo-web-1.5.2-Windows-x64.zip` |
+| Windows ARM64（骁龙等 ARM 电脑） | `hongguo-web-1.5.2-Windows-arm.zip` |
+| Linux x86-64（主流发行版、x86 云服务器） | `hongguo-web-1.5.2-Linux-x64.zip` |
+| Linux ARM64（树莓派、ARM 云主机、ARM 发行版） | `hongguo-web-1.5.2-Linux-arm.zip` |
+| macOS Apple 芯片（M 系列） | `hongguo-web-1.5.2-macOS-arm.zip` |
+| **旧版 Linux**（x86-64，新版 Node 跑不动） | `hongguo-web-1.5.2-Linux-x64-node24.zip` |
+| **旧版 Linux**（ARM64，新版 Node 跑不动） | `hongguo-web-1.5.2-Linux-arm-node24.zip` |
 
 > 文件名里的版本号就是 `package.json` 的 `version` 字段，
 > 和包内「平台说明.txt」末尾标的版本一致 —— 两者对得上就说明下对了。
@@ -65,7 +65,7 @@ bash: ./node/bin/node: cannot execute binary file
 ### 解压并确认结构
 
 用系统自带的解压工具（Windows 下右键「全部解压缩」，
-Linux / macOS 下 `unzip hongguo-web-1.5.1-*.zip`）解开后，进入解压出来的目录：
+Linux / macOS 下 `unzip hongguo-web-1.5.2-*.zip`）解开后，进入解压出来的目录：
 
 ```bash
 # Linux / macOS 示例：包内结构直接铺在当前目录
@@ -75,7 +75,7 @@ ls
 应看到 `web/`、`server/`、`scripts/`、
 `node/` 以及「平台说明.txt」。`node/` 就是内置的 Node.js LTS 运行时，**无需再装 Node**。
 
-* Windows 资源管理器会多套一层 `hongguo-web-1.5.1-Windows-x64\` 同名文件夹，进不去记得再钻一层。
+* Windows 资源管理器会多套一层 `hongguo-web-1.5.2-Windows-x64\` 同名文件夹，进不去记得再钻一层。
 * 命令行 `unzip` 不会自动套文件夹，包内结构直接铺在当前目录。
 
 包内结构就是完整可运行的程序，后面所有命令都在这个目录里执行。
@@ -370,6 +370,16 @@ curl -H "x-api-key: <key>" "http://127.0.0.1:8000/download/task?id=<task_id>"
 
 新卡片只追加不重绘，滚动位置不会跳动，「加载更多」卡片始终保持在网格最后一项。
 
+**封面按需加载**：卡片里的封面 `<img>` 只写 `data-src`，进入视口上下 200px 范围才
+真正发起请求，同时最多 6 张在途、离视口近的先加载，所以首屏只会下载看得见的那
+几张，快速滚动时也不会把整页封面一次性拉下来。列表接口返回前先显示与卡片同尺寸
+的骨架占位，数据到达后整体替换。
+
+**每页 12 条**：推荐 / 榜单 / 最新 / 筛选 / 搜索的首屏与续页统一每页 12 条（前端
+`PAGE_LIMIT` 单一常量）。列表接口冷缓存时要串行翻若干上游页，每页条数直接决定等待
+时间；12 条能最快出一屏，其余通过「加载更多」补齐。搜索上游首页只返回 6 格、后续页
+10 格且忽略 `count` 参数，所以搜索每 12 条约等于两次上游请求（冷缓存约 2.5~3 秒）。
+
 列表类接口都接受分页参数，便于脚本按需取全量：
 
 | 接口 | 分页参数 | 说明 |
@@ -424,7 +434,7 @@ curl -H "x-api-key: <你的 key>" "http://127.0.0.1:8000/rank?board=recommend"
 | GET | `/prewarm?vid=` | **预热下一集**（后台解密落盘，立即返回，供自动连播用） |
 | POST | `/transcode/start` | **BVC2（VVC）集转码**（body `{vid}`，后台执行，立即返回 `{state}`）；环境没有 ffmpeg 时返回 `503 NO_FFMPEG` |
 | GET | `/transcode/status?vid=` | 查询转码进度（`transcoding` / `done` / `failed` / `idle`，失败带 `error`） |
-| GET | `/img?u=<URL>` | 图片代理（含 HEIC 转换） |
+| GET | `/img?url=<URL>` | 图片代理（域名白名单校验，透传原图并缓存；不做格式转换） |
 | POST | `/download/task` | **下载剧集**（body `{series_id,start,end}`，后台执行，返回任务快照；`start === end` 就是下载单集） |
 | GET | `/download/task?id=` | 查询下载任务进度（`done`/`total`/`failed`/`status`） |
 | POST | `/download/task/retry` | **重试失败剧集**（body `{id,indexes?}`，在原任务上继续跑，id 不变；`indexes` 省略 = 全部失败集，每集最多手动重试 3 次） |

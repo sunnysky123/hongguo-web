@@ -60,19 +60,19 @@ const IMG_CACHE_MAX_BYTES = Config.num('runtime.cache.img_max_mb', 64) * 1024 * 
 /** 单张图片上限：HG_IMG_MAX_KB，默认 4MB，超限不缓存。 */
 const IMG_MAX_BYTES = Config.num('runtime.cache.img_max_kb', 4096) * 1024;
 
-/** 图片缓存：无 TTL，仅受字节上限约束（实现见 util/common.LruCache）。 */
+/** 图片缓存：无 TTL，仅受字节上限约束（实现见 util/common.LruCache）。值为 { data, ct }。 */
 const imgCache = new LruCache({
   maxBytes: IMG_CACHE_MAX_BYTES,
   maxItemBytes: IMG_MAX_BYTES,
-  weigh: (b) => b.length,
+  weigh: (v) => (v && v.data ? v.data.length : 0),
 });
 
 function imgCacheGet(url) {
-  return imgCache.get(url);
+  return imgCache.get(url); // -> { data: Buffer, ct: string } | null
 }
 
-function imgCachePut(url, data) {
-  imgCache.setForever(url, data);
+function imgCachePut(url, entry) {
+  imgCache.setForever(url, entry);
 }
 
 class Server {
@@ -1012,7 +1012,10 @@ async function urlInfo(vid) {
 }
 
 /**
- * 图片代理：红果封面常为 HEIC，浏览器不支持；此处透传。
+ * 图片代理：红果封面经此透传（域名白名单校验 + 字节缓存 + 浏览器缓存 1 天）。
+ * 不做格式转换——当前上游封面均为 JPEG/WebP，浏览器可直接解码；
+ * 若上游返回 HEIC，按原类型返回，由前端 onerror 降级为「无封面」占位。
+ * 上游请求复用 keep-alive 连接池（见 util/http.js），省掉每张封面的 TLS 握手。
  */
 async function handleImg(req, res, q) {
   const raw = (q.url !== undefined ? q.url : '').trim();
@@ -1038,7 +1041,7 @@ async function handleImg(req, res, q) {
   }
   const hit = imgCacheGet(raw);
   if (hit !== null) {
-    Res.send(req, res, 200, hit, Res.headers('image/jpeg', 'max-age=86400'));
+    Res.send(req, res, 200, hit.data, Res.headers(hit.ct, 'max-age=86400'));
     return;
   }
   try {
@@ -1047,18 +1050,18 @@ async function handleImg(req, res, q) {
       method: 'GET',
       headers: { 'user-agent': 'Mozilla/5.0' },
       timeoutMs: 30000,
+      keepAlive: true,
     });
     if (!r.ok()) {
       Res.fail(req, res, 404, '图片读取失败 HTTP ' + r.status);
       return;
     }
     let ct = r.header('content-type');
-    if (ct === null || ct === undefined) ct = 'image/jpeg';
+    if (ct === null || ct === undefined || ct === '') ct = 'application/octet-stream';
     ct = ct.toLowerCase();
     const data = r.body;
-    imgCachePut(raw, data);
-    Res.send(req, res, 200, data, Res.headers(
-      ct.includes('heic') ? 'image/jpeg' : ct, 'max-age=86400'));
+    imgCachePut(raw, { data, ct });
+    Res.send(req, res, 200, data, Res.headers(ct, 'max-age=86400'));
   } catch (e) {
     Res.fail(req, res, 404, '图片读取失败: ' + (e && e.message ? e.message : e));
   }
