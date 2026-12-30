@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>红果短剧 · 网页版 — 本地运行的短剧播放器</title>
+<meta name="description" content="红果短剧网页版：Node.js 后端 + 浏览器前端，零第三方依赖。搜索、在线播放、自动连播、批量下载，解压即用。">
+<style>
+:root {
+  --bg: #0d1117;
+  --panel: #161b22;
+  --border: #30363d;
+  --text: #e6edf3;
+  --muted: #9198a1;
+  --accent: #f0483e;
+  --accent-hover: #ff5f55;
+  --link: #58a6ff;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  line-height: 1.7;
+}
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+.wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+
+/* ---------- hero ---------- */
+.hero {
+  padding: 72px 0 56px;
+  text-align: center;
+  background:
+    radial-gradient(ellipse 60% 50% at 50% -10%, rgba(240,72,62,.25), transparent),
+    var(--bg);
+}
+.hero h1 { font-size: 44px; letter-spacing: 1px; }
+.hero h1 .dot { color: var(--accent); }
+.hero .tagline { margin-top: 12px; font-size: 19px; color: var(--muted); }
+.badges { margin-top: 20px; display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+.badge {
+  display: inline-block; padding: 4px 14px; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--panel);
+  font-size: 14px; color: var(--muted);
+}
+.badge.version { border-color: var(--accent); color: var(--accent-hover); font-weight: 600; }
+.hero-actions { margin-top: 32px; display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; }
+.btn {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 13px 30px; border-radius: 10px; font-size: 17px; font-weight: 600;
+  border: 1px solid var(--border); color: var(--text); background: var(--panel);
+  transition: transform .12s, background .12s;
+}
+.btn:hover { text-decoration: none; transform: translateY(-2px); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary:hover { background: var(--accent-hover); }
+.hero .hint { margin-top: 14px; font-size: 14px; color: var(--muted); }
+
+/* ---------- sections ---------- */
+section { padding: 56px 0; }
+section h2 { font-size: 28px; margin-bottom: 8px; }
+section .sub { color: var(--muted); margin-bottom: 28px; }
+
+/* features */
+.features { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.feature {
+  background: var(--panel); border: 1px solid var(--border);
+  border-radius: 12px; padding: 22px;
+}
+.feature .icon { font-size: 26px; }
+.feature h3 { font-size: 17px; margin: 10px 0 6px; }
+.feature p { font-size: 14px; color: var(--muted); }
+
+/* screenshots */
+.shots { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+.shots figure { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.shots img { width: 100%; display: block; }
+.shots figcaption { padding: 10px 16px; font-size: 14px; color: var(--muted); }
+
+/* download */
+#download { background: linear-gradient(180deg, transparent, rgba(240,72,62,.06)); }
+.dl-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.dl-card {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+  padding: 22px; display: flex; flex-direction: column; gap: 6px;
+}
+.dl-card.recommended { border-color: var(--accent); position: relative; }
+.dl-card.recommended::after {
+  content: "推荐 · 检测到你的系统"; position: absolute; top: -12px; right: 14px;
+  background: var(--accent); color: #fff; font-size: 12px;
+  padding: 2px 10px; border-radius: 999px;
+}
+.dl-card h3 { font-size: 17px; }
+.dl-card .desc { font-size: 13px; color: var(--muted); flex: 1; }
+.dl-card .size { font-size: 13px; color: var(--muted); }
+.dl-card .btn { justify-content: center; margin-top: 10px; padding: 10px 16px; font-size: 15px; }
+.dl-note {
+  margin-top: 24px; padding: 16px 20px; border: 1px solid var(--border);
+  border-radius: 12px; background: var(--panel); font-size: 14px; color: var(--muted);
+}
+.dl-note b { color: var(--text); }
+.dl-note a { white-space: nowrap; }
+
+/* quick start */
+.steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; counter-reset: step; }
+.step { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 22px; }
+.step::before {
+  counter-increment: step; content: counter(step);
+  display: inline-flex; width: 30px; height: 30px; border-radius: 50%;
+  background: var(--accent); color: #fff; font-weight: 700;
+  align-items: center; justify-content: center; margin-bottom: 10px;
+}
+.step h3 { font-size: 16px; margin-bottom: 6px; }
+.step p { font-size: 14px; color: var(--muted); }
+.step code {
+  background: #0d1117; border: 1px solid var(--border); border-radius: 6px;
+  padding: 1px 6px; font-size: 13px; color: #7ee787;
+}
+
+footer {
+  border-top: 1px solid var(--border); padding: 28px 0; text-align: center;
+  font-size: 14px; color: var(--muted);
+}
+footer a { margin: 0 8px; }
+
+@media (max-width: 800px) {
+  .hero h1 { font-size: 32px; }
+  .features, .dl-grid, .steps { grid-template-columns: 1fr; }
+  .shots { grid-template-columns: 1fr; }
+  section { padding: 40px 0; }
+}
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <h1>红果短剧 <span class="dot">·</span> 网页版</h1>
+    <p class="tagline">在自己电脑上运行的短剧播放器 —— 搜索、追剧、连播、下载，解压即用</p>
+    <div class="badges">
+      <span class="badge version" id="version-badge">最新版本 v1.5.2</span>
+      <span class="badge">零第三方依赖</span>
+      <span class="badge">内置 Node 运行时</span>
+      <span class="badge">Windows / Linux / macOS</span>
+      <span class="badge">MIT 开源</span>
+    </div>
+    <div class="hero-actions">
+      <a class="btn primary" href="#download">⤓ 立即下载</a>
+      <a class="btn" href="https://github.com/sunnysky123/hongguo-web" target="_blank" rel="noopener">GitHub 仓库</a>
+    </div>
+    <p class="hint">下载压缩包 → 解压 → 双击启动脚本，浏览器自动打开，无需安装任何环境</p>
+  </div>
+</header>
+
+<section id="features">
+  <div class="wrap">
+    <h2>功能一览</h2>
+    <p class="sub">前端纯静态网页 + 本地 Node.js 后端，数据只留在你自己的浏览器里</p>
+    <div class="features">
+      <div class="feature"><div class="icon">🔍</div><h3>搜索与发现</h3><p>推荐、榜单、最新、分类筛选与关键词搜索，封面懒加载 + 骨架屏，每页 12 条「加载更多」，首屏秒出。</p></div>
+      <div class="feature"><div class="icon">▶️</div><h3>在线播放</h3><p>多清晰度选集播放，服务端解密直出源流不转码、不损画质；下一集后台预热，切集秒开。</p></div>
+      <div class="feature"><div class="icon">🔁</div><h3>自动连播</h3><p>播完自动接下一集，右上角一键开关；手机端播放器全屏铺满，选集变底部抽屉，专为竖屏短剧优化。</p></div>
+      <div class="feature"><div class="icon">🕘</div><h3>历史与收藏</h3><p>自动记录看到第几集，再次点开自动续播；一键收藏追剧。全部存在浏览器本地，不上传服务器。</p></div>
+      <div class="feature"><div class="icon">⤓</div><h3>批量下载</h3><p>按集数范围后台批量下载整部剧，实时进度条、失败集一键重试，成品是普通 mp4，任意播放器可放。</p></div>
+      <div class="feature"><div class="icon">🔗</div><h3>分享链接解析</h3><p>粘贴 App 分享文案或链接即可解析直达剧集；另提供完整 HTTP API，方便脚本与自动化调用。</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="preview">
+  <div class="wrap">
+    <h2>应用预览</h2>
+    <p class="sub">深色 / 浅色主题随心切换</p>
+    <div class="shots">
+      <figure><img src="assets/main.jpg" alt="主界面截图" loading="lazy"><figcaption>主界面 —— 推荐 / 榜单 / 搜索 / 筛选</figcaption></figure>
+      <figure><img src="assets/player.jpg" alt="播放器截图" loading="lazy"><figcaption>播放器 —— 选集 / 连播 / 下载 / 收藏</figcaption></figure>
+    </div>
+  </div>
+</section>
+
+<section id="download">
+  <div class="wrap">
+    <h2>下载 <span id="download-version">v1.5.2</span></h2>
+    <p class="sub">每个包内置对应平台的原生 Node 运行时，解压就能跑，不需要预装 Node</p>
+    <div class="dl-grid" id="dl-grid">
+      <div class="dl-card" data-plat="Windows-x64">
+        <h3>🪟 Windows x64</h3>
+        <p class="desc">绝大多数 Windows PC（Intel / AMD）</p>
+        <p class="size" data-size>约 42 MB</p>
+        <a class="btn primary" data-dl href="https://github.com/sunnysky123/hongguo-web/releases/download/v1.5.2/hongguo-web-1.5.2-Windows-x64.zip">⤓ 下载 zip</a>
+      </div>
+      <div class="dl-card" data-plat="Windows-arm">
+        <h3>🪟 Windows ARM64</h3>
+        <p class="desc">骁龙等 ARM 芯片的 Windows 电脑</p>
+        <p class="size" data-size>约 37 MB</p>
+        <a class="btn primary" data-dl href="https://github.com/sunnysky123/hongguo-web/releases/download/v1.5.2/hongguo-web-1.5.2-Windows-arm.zip">⤓ 下载 zip</a>
+      </div>
+      <div class="dl-card" data-plat="Linux-x64">
+        <h3>🐧 Linux x64</h3>
+        <p class="desc">主流发行版、x86 云服务器</p>
+        <p class="size" data-size>约 65 MB</p>
+        <a class="btn primary" data-dl href="https://github.com/sunnysky123/hongguo-web/releases/download/v1.5.2/hongguo-web-1.5.2-Linux-x64.zip">⤓ 下载 zip</a>
+      </div>
+      <div class="dl-card" data-plat="Linux-arm">
+        <h3>🐧 Linux ARM64</h3>
+        <p class="desc">树莓派、ARM 云主机、ARM 发行版</p>
+        <p class="size" data-size>约 64 MB</p>
+        <a class="btn primary" data-dl href="https://github.com/sunnysky123/hongguo-web/releases/download/v1.5.2/hongguo-web-1.5.2-Linux-arm.zip">⤓ 下载 zip</a>
+      </div>
+      <div class="dl-card" data-plat="macOS-arm">
+        <h3>🍎 macOS Apple 芯片</h3>
+        <p class="desc">M 系列芯片的 Mac</p>
+        <p class="size" data-size>约 59 MB</p>
+        <a class="btn primary" data-dl href="https://github.com/sunnysky123/hongguo-web/releases/download/v1.5.2/hongguo-web-1.5.2-macOS-arm.zip">⤓ 下载 zip</a>
+      </div>
+      <div class="dl-card" data-plat="node24">
+        <h3>🐧 旧版 Linux 专用</h3>
+        <p class="desc">CentOS 7、Debian 9/10、Ubuntu 18.04 等跑不动新版 Node 的老系统，内置 Node 24 运行时（x64 / ARM64 两种）</p>
+        <p class="size">功能与默认包完全一致</p>
+        <a class="btn" href="https://github.com/sunnysky123/hongguo-web/releases/latest" target="_blank" rel="noopener">选择 -node24 包</a>
+      </div>
+    </div>
+    <div class="dl-note">
+      <b>下哪个？</b>普通 Windows 电脑选 <b>Windows x64</b>；启动报
+      <code>GLIBC_2.28 not found</code> 之类错误的老 Linux 换 <b>-node24</b> 包。
+      全部历史版本见 <a id="releases-link" href="https://github.com/sunnysky123/hongguo-web/releases" target="_blank" rel="noopener">Releases 页</a>。
+      <span id="release-date"></span>
+    </div>
+  </div>
+</section>
+
+<section id="quickstart">
+  <div class="wrap">
+    <h2>三步开始使用</h2>
+    <p class="sub">不需要克隆仓库，不需要安装 Node.js</p>
+    <div class="steps">
+      <div class="step"><h3>下载并解压</h3><p>下载与你系统匹配的 zip，用系统自带工具解压（Windows 右键「全部解压缩」）。</p></div>
+      <div class="step"><h3>一键启动</h3><p>Windows 双击 <code>scripts\start.bat</code>；Linux / macOS 执行 <code>bash scripts/start.sh</code>。</p></div>
+      <div class="step"><h3>浏览器自动打开</h3><p>自动访问 <code>http://127.0.0.1:8000/</code>，开始搜剧、追剧。停止用对应的 <code>stop</code> 脚本。</p></div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <a href="https://github.com/sunnysky123/hongguo-web" target="_blank" rel="noopener">GitHub</a>·
+    <a href="https://github.com/sunnysky123/hongguo-web/releases" target="_blank" rel="noopener">Releases</a>·
+    <a href="https://github.com/sunnysky123/hongguo-web#readme" target="_blank" rel="noopener">使用文档</a>·
+    <a href="https://github.com/sunnysky123/hongguo-web/issues" target="_blank" rel="noopener">问题反馈</a>
+    <p style="margin-top:8px">红果短剧 · 网页版 — MIT License · 仅供学习交流，请支持正版</p>
+  </div>
+</footer>
+
+<script>
+(function () {
+  var REPO = 'sunnysky123/hongguo-web';
+  var FALLBACK_VERSION = '1.5.2'; // 与 package.json 保持一致；API 不可用时的兜底
+
+  function fmtSize(bytes) {
+    return '约 ' + (bytes / 1024 / 1024).toFixed(1) + ' MB';
+  }
+
+  function applyRelease(rel) {
+    var ver = (rel.tag_name || '').replace(/^v/, '') || FALLBACK_VERSION;
+    document.getElementById('version-badge').textContent = '最新版本 v' + ver;
+    document.getElementById('download-version').textContent = 'v' + ver;
+    if (rel.published_at) {
+      document.getElementById('release-date').textContent =
+        '（发布于 ' + rel.published_at.slice(0, 10) + '）';
+    }
+    var assets = rel.assets || [];
+    document.querySelectorAll('.dl-card[data-plat]').forEach(function (card) {
+      var plat = card.getAttribute('data-plat');
+      if (plat === 'node24') return;
+      var name = 'hongguo-web-' + ver + '-' + plat + '.zip';
+      var asset = assets.find(function (a) { return a.name === name; });
+      var link = card.querySelector('[data-dl]');
+      link.href = asset ? asset.browser_download_url
+        : 'https://github.com/' + REPO + '/releases/download/v' + ver + '/' + name;
+      if (asset) card.querySelector('[data-size]').textContent = fmtSize(asset.size);
+    });
+  }
+
+  // 静态兜底已可用；再尝试从 GitHub API 拉最新 Release，保证版本号永不过期。
+  fetch('https://api.github.com/repos/' + REPO + '/releases/latest')
+    .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
+    .then(applyRelease)
+    .catch(function () { /* 限流或离线时保留静态兜底 */ });
+
+  // 按访问者系统高亮推荐包
+  var ua = navigator.userAgent;
+  var plat = null;
+  if (/Windows/i.test(ua)) plat = /ARM64|aarch64/i.test(ua) ? 'Windows-arm' : 'Windows-x64';
+  else if (/Mac/i.test(ua)) plat = 'macOS-arm';
+  else if (/Linux/i.test(ua) && !/Android/i.test(ua)) plat = /aarch64|arm64/i.test(ua) ? 'Linux-arm' : 'Linux-x64';
+  if (plat) {
+    var card = document.querySelector('.dl-card[data-plat="' + plat + '"]');
+    if (card) {
+      card.classList.add('recommended');
+      card.parentNode.insertBefore(card, card.parentNode.firstChild);
+    }
+  }
+})();
+</script>
+</body>
+</html>

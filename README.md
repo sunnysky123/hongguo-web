@@ -1,14 +1,18 @@
 # 红果短剧 · 网页版
 
+**官网 / 下载页**：<https://sunnysky123.github.io/hongguo-web/>
+（源码在 [`docs/`](docs/) 目录，由 GitHub Pages 托管；页面会自动从
+GitHub API 拉取最新 Release 的版本号与下载链接。）
+
 ## 应用预览
 
 **主界面**
 
-![主界面截图](screenshot/main.png)
+![主界面截图](docs/assets/main.jpg)
 
 **播放器**
 
-![播放器界面截图](screenshot/player.png)
+![播放器界面截图](docs/assets/player.jpg)
 
 红果短剧网页版 —— 后端 Node.js（零第三方依赖，Node 18+）+ 前端静态网页。
 

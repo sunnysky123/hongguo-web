@@ -158,7 +158,7 @@ tar -C "$SRC" -cf - \
   --exclude='./.pack-cache' \
   --exclude='./dist' \
   --exclude='./download' \
-  --exclude='./screenshot' \
+  --exclude='./docs' \
   --exclude='*.log' \
   --exclude='.DS_Store' \
   --exclude='__pycache__' \
