@@ -289,18 +289,42 @@ footer a { margin: 0 8px; }
     .then(applyRelease)
     .catch(function () { /* 限流或离线时保留静态兜底 */ });
 
-  // 按访问者系统高亮推荐包
+  // 按访问者系统高亮推荐包。
+  // Windows ARM 上浏览器 UA 仍写 "Windows NT 10.0; Win64; x64"（x64 模拟），
+  // 单靠 UA 会误判成 x64，需再查 userAgentData 高熵值 architecture。
   var ua = navigator.userAgent;
-  var plat = null;
-  if (/Windows/i.test(ua)) plat = /ARM64|aarch64/i.test(ua) ? 'Windows-arm' : 'Windows-x64';
-  else if (/Mac/i.test(ua)) plat = 'macOS-arm';
-  else if (/Linux/i.test(ua) && !/Android/i.test(ua)) plat = /aarch64|arm64/i.test(ua) ? 'Linux-arm' : 'Linux-x64';
-  if (plat) {
+  function recommend(plat) {
+    if (!plat) return;
     var card = document.querySelector('.dl-card[data-plat="' + plat + '"]');
     if (card) {
       card.classList.add('recommended');
       card.parentNode.insertBefore(card, card.parentNode.firstChild);
     }
+  }
+  function isArm(arch) {
+    return /arm|aarch/i.test(arch || '') || /arm|aarch/i.test(ua);
+  }
+  var plat = null;
+  if (/Windows/i.test(ua)) plat = /ARM64|aarch64/i.test(ua) ? 'Windows-arm' : 'Windows-x64';
+  else if (/Mac/i.test(ua)) plat = 'macOS-arm';
+  else if (/Linux/i.test(ua) && !/Android/i.test(ua)) plat = /aarch64|arm64/i.test(ua) ? 'Linux-arm' : 'Linux-x64';
+  recommend(plat);
+  if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
+    navigator.userAgentData.getHighEntropyValues(['architecture', 'bitness'])
+      .then(function (h) {
+        var p = navigator.userAgentData.platform || '';
+        var next = null;
+        if (/Windows/i.test(p)) next = isArm(h.architecture) ? 'Windows-arm' : 'Windows-x64';
+        else if (/macOS/i.test(p)) next = 'macOS-arm';
+        else if (/Linux/i.test(p)) next = isArm(h.architecture) ? 'Linux-arm' : 'Linux-x64';
+        if (next && next !== plat) {
+          document.querySelectorAll('.dl-card.recommended').forEach(function (c) {
+            c.classList.remove('recommended');
+          });
+          recommend(next);
+        }
+      })
+      .catch(function () { /* 拿不到高熵值时保留 UA 判断 */ });
   }
 })();
 </script>
